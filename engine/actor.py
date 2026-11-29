@@ -116,6 +116,8 @@ class Actor:
         for p_data in getattr(net, "remote_players", {}).values():
             if not in_sanctuary and p_data.get("in_sanctuary", False):
                 continue
+            if p_data.get("in_respite_menu", False):
+                continue
             runners.append((float(p_data.get("x", 0.0)) + 20.0, float(p_data.get("y", 0.0)) + 20.0))
         return runners
 

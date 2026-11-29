@@ -140,11 +140,22 @@ def draw_respite_menu(screen, font, state):
 
     screen.blit(font.render(fin_text, True, fin_col), (x + 24, y + y_off))
 
-    # 5. Close Button (Index 5)
+    # 5. Close / Ready Button (Index 5)
     y_off += spacing - 2
     close_focused = sel_idx == 5
     close_col = constants.COLOR_SELECTION if close_focused else constants.COLOR_WHITE
-    close_text = f"{'> ' if close_focused else '  '}[ CLOSE MENU ]"
+    requires_ready = bool(
+        hasattr(state, "requires_party_respite_ready") and state.requires_party_respite_ready()
+    )
+    if requires_ready:
+        close_label = (
+            constants.RESPITE_UNREADY_LABEL
+            if getattr(state, "respite_ready", False)
+            else constants.RESPITE_READY_LABEL
+        )
+    else:
+        close_label = "[ CLOSE MENU ]"
+    close_text = f"{'> ' if close_focused else '  '}{close_label}"
     screen.blit(font.render(close_text, True, close_col), (x + 24, y + y_off))
     return panel
 

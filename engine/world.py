@@ -707,6 +707,7 @@ class Respite(GameObject):
             game_state.respite_selection_idx = 5
             game_state.respite_marked_idx = -1
             game_state.respite_rested_during_menu = False
+            game_state.respite_ready = False
             print("[RESPITE] Interaction engaged.")
         
         game_state.active_dialogue = {
@@ -734,6 +735,7 @@ class Respite(GameObject):
         game_state.player.flask_charges = int(FLASK_MAX_CHARGES)
         game_state.player.has_rested_this_session = True
         game_state.respite_rested_during_menu = True
+        game_state.respite_ready = False
         pulse_cx = float(self.x) + float(self.width) * 0.5
         pulse_cy = float(self.y) + float(self.height) * 0.5
         if hasattr(game_state, "spawn_respite_pulse"):

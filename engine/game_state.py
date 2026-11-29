@@ -317,6 +317,7 @@ class GameState:
         self.active_dialogue = None
         self.active_respite = None
         self.respite_rested_during_menu: bool = False
+        self.respite_ready: bool = False
         self.chronicle_dialog: Optional[dict] = None
         self.binder_dialog: Optional[dict] = None
         self.sync_player_binder_scripts(
@@ -609,6 +610,7 @@ class GameState:
         self.active_dialogue = None
         self.active_respite = None
         self.respite_rested_during_menu = False
+        self.respite_ready = False
         if hasattr(self, "warp_controller") and self.warp_controller:
             if hasattr(self.warp_controller, "cancel"):
                 self.warp_controller.cancel(player=self.player)
@@ -647,6 +649,68 @@ class GameState:
             if not bool(p_data.get("in_respite_menu", False)):
                 return False, RESPITE_WAIT_FOR_PARTY_MSG
         return True, ""
+
+    def requires_party_respite_ready(self) -> bool:
+        """Return True when post-rest co-op Respite exit requires all active runners to ready up."""
+        if self.active_respite is None or not getattr(self, "respite_rested_during_menu", False):
+            return False
+        net = getattr(self, "network_manager", None)
+        if net is None or getattr(net, "network_mode", "OFFLINE") == "OFFLINE":
+            return False
+        remote_players = getattr(net, "remote_players", None) or {}
+        return any(
+            isinstance(p_data, dict) and not bool(p_data.get("in_sanctuary", False))
+            for p_data in remote_players.values()
+        )
+
+    def is_party_respite_ready(self) -> bool:
+        """Return True when exit barrier is not active or all active runners are ready (or already exited)."""
+        if not self.requires_party_respite_ready():
+            return True
+        if not getattr(self, "respite_ready", False):
+            return False
+        net = getattr(self, "network_manager", None)
+        remote_players = getattr(net, "remote_players", None) or {}
+        for p_data in remote_players.values():
+            if not isinstance(p_data, dict):
+                continue
+            if bool(p_data.get("in_sanctuary", False)):
+                continue
+            peer_ready = bool(p_data.get("respite_ready", False))
+            peer_exited = ("in_respite_menu" in p_data) and (not bool(p_data.get("in_respite_menu", False)))
+            if not (peer_ready or peer_exited):
+                return False
+        return True
+
+    def is_respite_enemy_stasis_active(self) -> bool:
+        """Return True when standard non-boss enemies should remain asleep while runners finish resting."""
+        if bool(getattr(self, "in_sanctuary", False)):
+            return False
+        if self.active_respite is not None and getattr(self, "respite_rested_during_menu", False):
+            return True
+        net = getattr(self, "network_manager", None)
+        remote_players = getattr(net, "remote_players", None) or {}
+        return any(
+            isinstance(p_data, dict)
+            and not bool(p_data.get("in_sanctuary", False))
+            and bool(p_data.get("in_respite_menu", False))
+            for p_data in remote_players.values()
+        )
+
+    def _try_complete_party_respite_exit(self) -> bool:
+        """Auto-close the Respite menu the moment all active runners satisfy the post-rest exit barrier."""
+        if (
+            self.active_respite is not None
+            and getattr(self, "respite_rested_during_menu", False)
+            and getattr(self, "respite_ready", False)
+            and self.is_party_respite_ready()
+        ):
+            self.close_respite_menu()
+            if getattr(self, "network_manager", None) and self.network_manager.network_mode == "CLIENT":
+                self.network_manager.send_full_state(self.get_full_player_state())
+            self.save_stats(wait=False)
+            return True
+        return False
 
     def _warp_local_to_sanctuary(self) -> None:
         """Warp the local player instance back into Sanctuary and run purification while keeping LAN active."""
@@ -696,6 +760,7 @@ class GameState:
         local_active_biome = None if self.in_sanctuary else self._resolve_active_biome_key()
         local_current_act = 0 if self.in_sanctuary else int(getattr(self, "current_act", 0) or 0)
         local_in_respite_menu = bool(getattr(self, "active_respite", None) is not None)
+        local_respite_ready = bool(local_in_respite_menu and getattr(self, "respite_ready", False))
         state = {
             "x": round(self.player.x, 1),
             "y": round(self.player.y, 1),
@@ -711,6 +776,7 @@ class GameState:
             "active_biome": local_active_biome,
             "current_act": local_current_act,
             "in_respite_menu": local_in_respite_menu,
+            "respite_ready": local_respite_ready,
         }
         
         # Phase 4: Host Authority Sync
@@ -738,6 +804,7 @@ class GameState:
                     "x": round(e.x, 1), "y": round(e.y, 1), "hp": round(e.hp, 1),
                     "state": e.state.value if hasattr(e, 'state') else 0,
                     "empowered": bool(getattr(e, "is_empowered", False)),
+                    "respite_stasis": bool(getattr(e, "respite_stasis", False)),
                 }
                 for e in self.enemies
             ]
@@ -779,6 +846,7 @@ class GameState:
                     "active_biome": local_active_biome,
                     "current_act": local_current_act,
                     "in_respite_menu": local_in_respite_menu,
+                    "respite_ready": local_respite_ready,
                 }
             ]
             for peer_key, p in self.network_manager.remote_players.items():
@@ -800,6 +868,7 @@ class GameState:
                     "dash_seq": p.get("dash_seq", 0),
                     "in_sanctuary": p_in_sanctuary,
                     "in_respite_menu": bool(p.get("in_respite_menu", False)),
+                    "respite_ready": bool(p.get("respite_ready", False)),
                 }
                 if "world_kind" in p:
                     session_entry["world_kind"] = p["world_kind"]
@@ -1008,6 +1077,7 @@ class GameState:
                     "dash_seq": dash_seq,
                     "in_sanctuary": peer_in_sanctuary,
                     "in_respite_menu": bool(data.get("in_respite_menu", current.get("in_respite_menu", False))),
+                    "respite_ready": bool(data.get("respite_ready", current.get("respite_ready", False))),
                     "time": time.time(),
                 }
                 for meta_key in ("world_kind", "active_biome", "current_act"):
@@ -1035,6 +1105,7 @@ class GameState:
                     )
                 else:
                     self.waiting_scholars = 0
+                self._try_complete_party_respite_exit()
             else:
                 current = self.network_manager.remote_players.get(peer_key, {})
                 swing_seq = int(data.get("swing_seq", current.get("swing_seq", 0)))
@@ -1068,6 +1139,7 @@ class GameState:
                     "dash_seq": dash_seq,
                     "in_sanctuary": peer_in_sanctuary,
                     "in_respite_menu": bool(data.get("in_respite_menu", current.get("in_respite_menu", False))),
+                    "respite_ready": bool(data.get("respite_ready", current.get("respite_ready", False))),
                     "time": time.time(),
                 }
                 for meta_key in ("world_kind", "active_biome", "current_act"):
@@ -1199,6 +1271,9 @@ class GameState:
                         "in_respite_menu": bool(
                             p_info.get("in_respite_menu", current_p.get("in_respite_menu", False))
                         ),
+                        "respite_ready": bool(
+                            p_info.get("respite_ready", current_p.get("respite_ready", False))
+                        ),
                         "time": time.time(),
                     }
                     for meta_key in ("world_kind", "active_biome", "current_act"):
@@ -1218,6 +1293,8 @@ class GameState:
                         timestamp=recv_now,
                         attack_triggered=attack_triggered,
                     )
+
+            self._try_complete_party_respite_exit()
 
             if self.in_sanctuary and self.waiting_for_host_run:
                 return
@@ -1281,6 +1358,7 @@ class GameState:
                 enemy.y = float(e_data.get("y", enemy.y))
                 enemy.hp = float(e_data.get("hp", enemy.hp))
                 enemy.is_empowered = bool(e_data.get("empowered", getattr(self, "empowered_act", False)))
+                enemy.respite_stasis = bool(e_data.get("respite_stasis", False))
                 
                 # Sync visual state for animations
                 if "state" in e_data:
@@ -1331,6 +1409,7 @@ class GameState:
                 new_e = cls(e_data["x"], e_data["y"], hp=e_data["hp"])
                 new_e.network_id = net_id
                 new_e.is_empowered = bool(e_data.get("empowered", getattr(self, "empowered_act", False)))
+                new_e.respite_stasis = bool(e_data.get("respite_stasis", False))
                 self.enemies.append(new_e)
 
     def _sync_interactables_from_host(self, interactable_data_list):
@@ -1675,6 +1754,7 @@ class GameState:
         
         self.audio_manager = audio_manager
         self.drain_network_events()
+        self._try_complete_party_respite_exit()
         self.update_remote_player_interpolation(dt)
 
         # 0. Advance Cinematic Warp Controller (if present)
@@ -1756,9 +1836,14 @@ class GameState:
         # 3. AI & COMBAT
         if not is_client and not (hasattr(self, 'warp_controller') and self.warp_controller.blocks_enemy_updates()):
             from engine.actor import Actor
+            stasis_active = self.is_respite_enemy_stasis_active()
             self._frame_runner_positions = Actor.get_active_runner_positions(self)
             try:
                 for enemy in self.enemies:
+                    if stasis_active and not getattr(enemy, "is_miniboss", False):
+                        enemy.respite_stasis = True
+                        continue
+                    enemy.respite_stasis = False
                     enemy.update(dt, self)
             finally:
                 self._frame_runner_positions = None
@@ -2926,6 +3011,13 @@ class GameState:
             return
         if active_respite:
             if actions.get("cancel"):
+                if self.requires_party_respite_ready():
+                    from constants import RESPITE_READY_WAIT_MSG
+                    self.respite_ready = not getattr(self, "respite_ready", False)
+                    if self.respite_ready:
+                        if not self._try_complete_party_respite_exit():
+                            self.trigger_bloom(RESPITE_READY_WAIT_MSG, priority=2)
+                    return
                 self.close_respite_menu()
                 if self.network_manager.network_mode == "CLIENT":
                     threading.Thread(
@@ -2986,6 +3078,13 @@ class GameState:
                         self.player.has_rested_this_session = False
                         self.respite_selection_idx = 5
                 elif self.respite_selection_idx == 5:
+                    if self.requires_party_respite_ready():
+                        from constants import RESPITE_READY_WAIT_MSG
+                        self.respite_ready = not getattr(self, "respite_ready", False)
+                        if self.respite_ready:
+                            if not self._try_complete_party_respite_exit():
+                                self.trigger_bloom(RESPITE_READY_WAIT_MSG, priority=2)
+                        return
                     self.close_respite_menu()
                     if self.network_manager.network_mode == "CLIENT":
                         threading.Thread(
@@ -3646,6 +3745,7 @@ class GameState:
         had_respite = respite is not None
         self.active_respite = None
         self.respite_rested_during_menu = False
+        self.respite_ready = False
         if had_respite or (
             isinstance(getattr(self, "active_dialogue", None), dict)
             and self.active_dialogue.get("speaker") == "Respite Anchor"
@@ -3862,6 +3962,7 @@ class GameState:
         self.destroyed_prop_ids = set()
         self.active_dialogue = self.active_choice = self.active_respite = None
         self.respite_rested_during_menu = False
+        self.respite_ready = False
 
     def trigger_bloom(self, text, priority=1):
         if priority >= self.bloom_priority or self.bloom_timer <= 0:
@@ -4102,6 +4203,7 @@ class GameState:
         self.active_choice = None
         self.active_respite = None
         self.respite_rested_during_menu = False
+        self.respite_ready = False
         self.chronicle_dialog = None
         self.binder_dialog = None
         self.sync_player_binder_scripts(refill_in_sanctuary=True)

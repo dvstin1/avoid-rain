@@ -533,6 +533,9 @@ CHOICE_OF_FATES_HP_BASE = 5
 CHOICE_OF_FATES_MINOR_RATIO = 0.25
 RESPITE_HOSTILE_BLOCK_RADIUS = 320.0
 RESPITE_WAIT_FOR_PARTY_MSG = "Waiting for fellow Scholar at Respite..."
+RESPITE_READY_LABEL = "[ READY TO CONTINUE ]"
+RESPITE_UNREADY_LABEL = "[ READY (Waiting for fellow Scholar...) ]"
+RESPITE_READY_WAIT_MSG = "Ready — waiting for fellow Scholar to finish resting..."
 CHRONICLE_HOST_ONLY_MSG = "Only the Host Scholar may open the Chronicle."
 WELLSPRING_NIGHT_BOSS_FLASK_GRANT = 1
 
