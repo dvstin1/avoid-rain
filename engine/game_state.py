@@ -311,7 +311,7 @@ class GameState:
         self.bloom_priority = 0
         self.last_zone_id = None
         self.zone_cooldown_timer = 0.0
-        self.sanctuary_reset_complete = False
+        self.sanctuary_reset_complete = getattr(self.world, "name", "") == "sanctuary"
         self.sanctuary_door_open: bool = False
         
         self.active_choice = None
@@ -322,6 +322,9 @@ class GameState:
         self.pending_boss_rewards: list[dict] = []
         self._applied_boss_reward_ids: set[str] = set()
         self._boss_reward_seq: int = 0
+        self.coop_victory_event: Optional[dict] = None
+        self._applied_victory_ids: set[str] = set()
+        self._victory_event_seq: int = 0
         self.chronicle_dialog: Optional[dict] = None
         self.binder_dialog: Optional[dict] = None
         self.sync_player_binder_scripts(
@@ -682,6 +685,10 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.coop_victory_event = None
+        self._applied_victory_ids.clear()
+        if self.stats:
+            self.stats.data["last_run_result"] = "INIT"
         if hasattr(self, "warp_controller") and self.warp_controller:
             if hasattr(self.warp_controller, "cancel"):
                 self.warp_controller.cancel(player=self.player)
@@ -790,6 +797,17 @@ class GameState:
     def _warp_local_to_sanctuary(self) -> None:
         """Warp the local player instance back into Sanctuary and run purification while keeping LAN active."""
         from engine.maps import create_world
+        self.close_respite_menu()
+        if hasattr(self, "warp_controller") and self.warp_controller:
+            if hasattr(self.warp_controller, "cancel"):
+                self.warp_controller.cancel(player=self.player)
+            else:
+                self.warp_controller.stage = "IDLE"
+        self.active_dialogue = None
+        self.active_choice = None
+        self.chronicle_dialog = None
+        self.binder_dialog = None
+        self.death_timer = 0.0
         self.world = create_world("sanctuary", defeated_ids=self.defeated_miniboss_ids)
         self.in_sanctuary = True
         self.waiting_for_host_run = False
@@ -800,6 +818,8 @@ class GameState:
             )
             self.player.x = sx
             self.player.y = sy
+            self.player.vx = 0.0
+            self.player.vy = 0.0
         if hasattr(self, "camera") and getattr(self.world, "grid", None):
             self.camera.world_w = len(self.world.grid[0]) * TILE_SIZE
             self.camera.world_h = len(self.world.grid) * TILE_SIZE
@@ -876,17 +896,27 @@ class GameState:
                 "paused": bool(getattr(self.weather_manager, "paused", False)),
             }
             
-            state["enemies"] = [
-                {
+            state["enemies"] = []
+            for e in self.enemies:
+                e_entry = {
                     "id": getattr(e, "network_id", -1),
                     "name": getattr(e, "name", "Enemy"),
-                    "x": round(e.x, 1), "y": round(e.y, 1), "hp": round(e.hp, 1),
+                    "x": round(e.x, 1),
+                    "y": round(e.y, 1),
+                    "hp": round(e.hp, 1),
                     "state": e.state.value if hasattr(e, 'state') else 0,
                     "empowered": bool(getattr(e, "is_empowered", False)),
                     "respite_stasis": bool(getattr(e, "respite_stasis", False)),
                 }
-                for e in self.enemies
-            ]
+                is_boss_or_summon = (
+                    getattr(e, "is_miniboss", False)
+                    or getattr(e, "dormant_boss_summon", False)
+                    or float(getattr(e, "summoning_emerge_timer", 0.0) or 0.0) > 0.0
+                )
+                if is_boss_or_summon:
+                    e_entry["dormant_boss_summon"] = bool(getattr(e, "dormant_boss_summon", False))
+                    e_entry["summoning_emerge_timer"] = float(getattr(e, "summoning_emerge_timer", 0.0) or 0.0)
+                state["enemies"].append(e_entry)
             
             # Optimization: Only broadcast dynamic/crucial interactables in high-frequency heartbeat
             dynamic_names = ("Appendix Warp", "Suspicious Leaf Pile", "Exit Ladder", "Ink Seal")
@@ -896,6 +926,11 @@ class GameState:
             state["destroyed_props"] = list(self.destroyed_prop_ids)
             state["defeated_miniboss_ids"] = list(self.defeated_miniboss_ids)
             state["boss_rewards"] = list(self.pending_boss_rewards)
+            state["coop_victory"] = (
+                dict(self.coop_victory_event)
+                if isinstance(self.coop_victory_event, dict)
+                else None
+            )
             state["current_act"] = self.current_act
             state["act_warp_target"] = self.act_warp_target
             state["empowered_act"] = bool(self.empowered_act)
@@ -1078,6 +1113,29 @@ class GameState:
                 return val
         return {}
 
+    def _get_remote_peer_max_hp(self, peer_key, identity=None) -> float:
+        """Return Host-known max HP for a remote peer, defaulting to PLAYER_MAX_HP."""
+        from constants import PLAYER_MAX_HP
+        cached = self._get_cached_client_state(peer_key, identity)
+        raw_max = cached.get("max_hp") if isinstance(cached, dict) else None
+        try:
+            val = float(raw_max) if raw_max is not None else float(PLAYER_MAX_HP)
+        except (TypeError, ValueError):
+            val = float(PLAYER_MAX_HP)
+        return val if val > 0.0 else float(PLAYER_MAX_HP)
+
+    def _restore_dead_remote_players_hp(self) -> None:
+        """Restore any Host-tracked remote_players entries with hp <= 0.0 back to their max_hp."""
+        net = getattr(self, "network_manager", None)
+        if net is None or getattr(net, "network_mode", "OFFLINE") != "HOST":
+            return
+        for peer_key, p_data in (getattr(net, "remote_players", None) or {}).items():
+            if not isinstance(p_data, dict):
+                continue
+            if float(p_data.get("hp", 0.0) or 0.0) <= 0.0:
+                p_identity = p_data.get("identity", peer_key)
+                p_data["hp"] = self._get_remote_peer_max_hp(peer_key, p_identity)
+
     def apply_remote_state(self, addr, data, now: Optional[float] = None):
         """Phase 2 & 4: Handles incoming remote player state data."""
         recv_now = time.monotonic() if now is None else float(now)
@@ -1120,11 +1178,15 @@ class GameState:
             peer_in_sanctuary = bool(data.get("in_sanctuary", False))
 
             # Rule: Host is authoritative for HP.
-            # If we are the Host, we only update remote player coordinates, not their HP.
+            # If we are the Host, we only update remote player coordinates, not their HP
+            # (except restoring a peer who respawned in Sanctuary with Host-tracked HP <= 0).
             if self.network_manager.network_mode == "HOST":
                 current = self.network_manager.remote_players.get(
                     peer_key, {"hp": float(data.get("hp", 0))}
                 )
+                tracked_hp = float(current.get("hp", 0.0))
+                if peer_in_sanctuary and tracked_hp <= 0.0:
+                    tracked_hp = self._get_remote_peer_max_hp(peer_key, identity)
                 swing_seq = int(data.get("swing_seq", 0))
                 hit_seq = int(data.get("hit_seq", 0))
                 dash_seq = int(data.get("dash_seq", 0))
@@ -1148,7 +1210,7 @@ class GameState:
                     "is_host": False,
                     "x": rx,
                     "y": ry,
-                    "hp": current["hp"],  # Authoritative Host-side HP
+                    "hp": tracked_hp,  # Authoritative Host-side HP
                     "facing": list(_parse_facing_vector(raw_facing) or prev_facing or DEFAULT_REMOTE_FACING),
                     "state": normalize_remote_player_state(raw_state) if raw_state is not None else prev_state,
                     "weapon_key": str(raw_weapon_key) if raw_weapon_key else prev_weapon_key,
@@ -1258,7 +1320,8 @@ class GameState:
                         return
                 else:
                     if not prev_host_in_run and self._seen_host_in_sanctuary and self.in_sanctuary:
-                        self.join_host_active_run()
+                        if self.join_host_active_run():
+                            return
                     elif self.in_sanctuary:
                         self.waiting_for_host_run = True
             # 1. Weather (only for active runner Clients, never Waiting Scholars in Sanctuary)
@@ -1289,10 +1352,12 @@ class GameState:
                     if p_peer_id
                     else (p_identity == self.network_manager.identity)
                 )
-                # Update our own health if the host sent it (unless already dying/dead locally)
+                # Update our own health if the host sent it (unless already dying/dead locally or safe in Sanctuary)
                 if is_local_player:
                     if self.player.hp > 0 and self.death_timer <= 0:
-                        self.player.hp = float(p_info.get("hp", self.player.hp))
+                        incoming_hp = float(p_info.get("hp", self.player.hp))
+                        if not (self.in_sanctuary and incoming_hp <= 0.0):
+                            self.player.hp = incoming_hp
                 else:
                     # Update other scholars for rig rendering, interpolation, and combat audio cues
                     rx = float(p_info.get("x", 0))
@@ -1376,13 +1441,28 @@ class GameState:
 
             self._try_complete_party_respite_exit()
             self._apply_remote_boss_rewards(data.get("boss_rewards"))
+            self._apply_remote_coop_victory(data.get("coop_victory"))
 
             if self.in_sanctuary and self.waiting_for_host_run:
                 return
             
             # 3. Enemies
-            e_data_list = data.get("enemies", [])
-            if e_data_list: self._sync_enemies_from_host(e_data_list)
+            if "enemies" in data:
+                e_data_list = data.get("enemies")
+                remote_act_check = data.get("current_act")
+                act_matches = (
+                    remote_act_check is None
+                    or int(remote_act_check or 0) == int(self.current_act or 0)
+                )
+                host_in_sanctuary_pkt = bool(data.get("in_sanctuary", False))
+                warp_in_progress = bool(
+                    hasattr(self, "warp_controller") and self.warp_controller and self.warp_controller.is_active()
+                )
+                if isinstance(e_data_list, list) and not warp_in_progress:
+                    if e_data_list and act_matches:
+                        self._sync_enemies_from_host(e_data_list)
+                    elif not e_data_list and not self.in_sanctuary and not host_in_sanctuary_pkt and act_matches:
+                        self._sync_enemies_from_host(e_data_list)
 
             # 4. Interactables
             i_data_list = data.get("interactables", [])
@@ -1510,6 +1590,44 @@ class GameState:
                         wx, wy, w_data = float(w_entry[0]), float(w_entry[1]), dict(w_entry[2])
                         world.interactables.append(WeaponPickup((wx, wy), w_data))
 
+    def _apply_remote_coop_victory(self, coop_victory) -> None:
+        """Idempotently apply Host-replicated Final Boss victory rewards and state to active runner Clients."""
+        if not isinstance(coop_victory, dict):
+            return
+        victory_id = coop_victory.get("victory_id")
+        if not victory_id:
+            return
+        victory_id_str = str(victory_id)
+        if victory_id_str in self._applied_victory_ids:
+            return
+        self._applied_victory_ids.add(victory_id_str)
+        if bool(getattr(self, "in_sanctuary", False)):
+            return
+
+        from constants import SCRAPS_REWARD_FINAL_AUTHOR
+
+        result = str(coop_victory.get("result") or "VICTORY")
+        if result not in ("VICTORY", "STITCH_VICTORY"):
+            result = "VICTORY"
+        scraps = int(coop_victory.get("scraps", SCRAPS_REWARD_FINAL_AUTHOR) or SCRAPS_REWARD_FINAL_AUTHOR)
+        if self.stats is not None:
+            if hasattr(self.stats, "add_margin_scraps"):
+                self.stats.add_margin_scraps(scraps)
+            else:
+                self.stats.data["margin_scraps"] = int(
+                    self.stats.data.get("margin_scraps", 0)
+                ) + scraps
+            self.stats.increment("wins_chapters_cleared", 1)
+            self.stats.data["last_run_result"] = result
+            if result == "STITCH_VICTORY":
+                self.stats.data.setdefault("story_flags", {})["ink_bleed_halted"] = True
+        if result == "STITCH_VICTORY":
+            self.trigger_bloom("THE INK-BLEED HALTED", priority=3)
+        else:
+            self.trigger_bloom("CHAPTER COMPLETE", priority=2)
+        if self.player is not None:
+            self.player.active_track_name = "victory_theme.ogg"
+
     def _sync_enemies_from_host(self, enemy_data_list):
         remote_enemies = {int(e_data["id"]): e_data for e_data in enemy_data_list if "id" in e_data}
         local_net_ids = [getattr(e, 'network_id', -1) for e in self.enemies]
@@ -1524,6 +1642,8 @@ class GameState:
                 enemy.hp = float(e_data.get("hp", enemy.hp))
                 enemy.is_empowered = bool(e_data.get("empowered", getattr(self, "empowered_act", False)))
                 enemy.respite_stasis = bool(e_data.get("respite_stasis", False))
+                enemy.dormant_boss_summon = bool(e_data.get("dormant_boss_summon", False))
+                enemy.summoning_emerge_timer = float(e_data.get("summoning_emerge_timer", 0.0) or 0.0)
                 
                 # Sync visual state for animations
                 if "state" in e_data:
@@ -1546,10 +1666,11 @@ class GameState:
             if net_id not in local_net_ids:
                 # We need to map Name back to Class.
                 from engine.enemy import (
-                    SlugEnemy, BatEnemy, NightBoss, MarginWarden, MinibossM2, MinibossM3, SentryEnemy,
+                    SlugEnemy, BatEnemy, FlutterEnemy, NightBoss, MarginWarden, MinibossM2, MinibossM3, SentryEnemy,
                     PunctuationWolfEnemy, BindlingEnemy, SmearEnemy,
                     SlugBoss, MeadowCensorBoss, RimecrestArbiterBoss, GaleVaneRaptorBoss,
                     TypesetterAutomatonBoss, GlassKilnBasiliskBoss, SluiceGateLeviathanBoss,
+                    FinalAuthor,
                 )
                 biome_night_boss_cls = {
                     "windy_ridge": GaleVaneRaptorBoss,
@@ -1561,7 +1682,7 @@ class GameState:
                     "frozen_peaks": RimecrestArbiterBoss,
                 }.get(self._resolve_active_biome_key(), NightBoss)
                 mapping = {
-                    "Slug": SlugEnemy, "Bat": BatEnemy, "Night Boss": biome_night_boss_cls,
+                    "Slug": SlugEnemy, "Bat": BatEnemy, "Flutter": FlutterEnemy, "Night Boss": biome_night_boss_cls,
                     "Margin Warden": MarginWarden,
                     "Ink-Stained": MinibossM2, "Bleeding Scribe": MinibossM2,
                     "Overwritten Elite": MinibossM2, "Empowered Champion": MinibossM2,
@@ -1569,12 +1690,15 @@ class GameState:
                     "Forgotten Binder": MinibossM3, "Barrel Mimic": SlugEnemy,
                     "Bindling": BindlingEnemy, "Smear": SmearEnemy,
                     "Techno-Sentry": SentryEnemy, "Punctuation Wolf": PunctuationWolfEnemy,
+                    "The Final Author": FinalAuthor,
                 }
                 cls = mapping.get(e_data.get("name"), SlugEnemy)
                 new_e = cls(e_data["x"], e_data["y"], hp=e_data["hp"])
                 new_e.network_id = net_id
                 new_e.is_empowered = bool(e_data.get("empowered", getattr(self, "empowered_act", False)))
                 new_e.respite_stasis = bool(e_data.get("respite_stasis", False))
+                new_e.dormant_boss_summon = bool(e_data.get("dormant_boss_summon", False))
+                new_e.summoning_emerge_timer = float(e_data.get("summoning_emerge_timer", 0.0) or 0.0)
                 self.enemies.append(new_e)
 
     def _sync_interactables_from_host(self, interactable_data_list):
@@ -3186,7 +3310,9 @@ class GameState:
 
         # Sanctuary Management
         if getattr(self.world, 'name', '') == "sanctuary":
-            if not self.sanctuary_reset_complete:
+            if not self.sanctuary_reset_complete and not (
+                hasattr(self, "warp_controller") and self.warp_controller and self.warp_controller.is_active()
+            ):
                 self.on_enter_sanctuary()
                 self.sanctuary_reset_complete = True
         else: self.sanctuary_reset_complete = False
@@ -3733,15 +3859,15 @@ class GameState:
         if hasattr(self, "respite_pulses") and self.respite_pulses is not None:
             self.respite_pulses.clear()
 
-        self.world = World(world_name)
+        new_world = World(world_name)
         (
-            self.world.grid,
-            self.world.interactables,
-            self.world.warp_tiles,
-            self.world.player_start,
-            self.world.enemies,
-            self.world.boss_coords_list,
-            self.world.module_sockets,
+            new_world.grid,
+            new_world.interactables,
+            new_world.warp_tiles,
+            new_world.player_start,
+            new_world.enemies,
+            new_world.boss_coords_list,
+            new_world.module_sockets,
         ) = LevelLoader.load_json_map(
             path,
             defeated_ids=self.defeated_miniboss_ids,
@@ -3751,7 +3877,8 @@ class GameState:
             speed_multiplier=speed_multiplier,
             cooldown_multiplier=cooldown_multiplier,
         )
-        self.enemies = self.world.enemies
+        self.enemies = new_world.enemies
+        self.world = new_world
 
         if self.player:
             sx, sy = self._resolve_coop_spawn_position(
@@ -3795,6 +3922,9 @@ class GameState:
         self.act_warp_target = None
         self.night_boss_spawned = False
         self.last_zone_id = None
+        self.coop_victory_event = None
+        self._applied_victory_ids.clear()
+        self._restore_dead_remote_players_hp()
         if hasattr(self, "marginalia_engine") and self.marginalia_engine:
             self.marginalia_engine.reset(self)
 
@@ -3818,6 +3948,7 @@ class GameState:
         self.host_in_run = True
         self.waiting_for_host_run = False
         if self.stats:
+            self.stats.data["last_run_result"] = "INIT"
             self.stats.data["active_session_in_progress"] = True
             self.stats.data.pop("last_death_event", None)
             story_flags = self.stats.data.get("story_flags")
@@ -3924,6 +4055,8 @@ class GameState:
         del dt
         if getattr(self.world, 'name', '') not in ("final_boss", "night_boss_arena"):
             return
+        if getattr(getattr(self, "network_manager", None), "network_mode", "OFFLINE") == "CLIENT":
+            return
 
         final_boss_dead = not (
             any(getattr(e, 'name', '') == "The Final Author" for e in self.enemies)
@@ -3932,10 +4065,19 @@ class GameState:
                 for r in getattr(self, "active_boss_summons", ())
             )
         )
-        last_res = getattr(self.stats, 'data', {}).get("last_run_result")
+        last_res = (
+            getattr(self.stats, 'data', {}).get("last_run_result")
+            if self.stats
+            else (
+                self.coop_victory_event.get("result")
+                if isinstance(self.coop_victory_event, dict)
+                else None
+            )
+        )
         if final_boss_dead and last_res not in ("VICTORY", "STITCH_VICTORY"):
+            from constants import SCRAPS_REWARD_FINAL_AUTHOR
+            run_result = "VICTORY"
             if self.stats:
-                from constants import SCRAPS_REWARD_FINAL_AUTHOR
                 from engine.binder_scripts import ensure_binder_persistence
                 _, story_flags = ensure_binder_persistence(self.stats)
                 if hasattr(self.stats, "add_margin_scraps"):
@@ -3945,15 +4087,34 @@ class GameState:
                         self.stats.data.get("margin_scraps", 0)
                     ) + SCRAPS_REWARD_FINAL_AUTHOR
                 self.stats.increment("wins_chapters_cleared", 1)
-                self.weather_manager.trigger_dilution()
                 if story_flags.get("perfect_stitch_completed", False):
-                    self.stats.data["last_run_result"] = "STITCH_VICTORY"
+                    run_result = "STITCH_VICTORY"
                     story_flags["ink_bleed_halted"] = True
-                    self.trigger_bloom("THE INK-BLEED HALTED", priority=3)
-                else:
-                    self.stats.data["last_run_result"] = "VICTORY"
-                    self.trigger_bloom("CHAPTER COMPLETE", priority=2)
-        if getattr(self.stats, 'data', {}).get("last_run_result") in ("VICTORY", "STITCH_VICTORY"):
+                self.stats.data["last_run_result"] = run_result
+            self.weather_manager.trigger_dilution()
+            self.weather_manager.pending_milestone_text = None
+            if run_result == "STITCH_VICTORY":
+                self.trigger_bloom("THE INK-BLEED HALTED", priority=3)
+            else:
+                self.trigger_bloom("CHAPTER COMPLETE", priority=3)
+            self._victory_event_seq = int(getattr(self, "_victory_event_seq", 0)) + 1
+            self.coop_victory_event = {
+                "victory_id": f"final_author:{self._victory_event_seq}:{int(time.time() * 1000)}",
+                "result": run_result,
+                "scraps": int(SCRAPS_REWARD_FINAL_AUTHOR),
+            }
+            if self.player is not None:
+                self.player.active_track_name = "victory_theme.ogg"
+        current_res = (
+            getattr(self.stats, 'data', {}).get("last_run_result")
+            if self.stats
+            else (
+                self.coop_victory_event.get("result")
+                if isinstance(self.coop_victory_event, dict)
+                else None
+            )
+        )
+        if current_res in ("VICTORY", "STITCH_VICTORY"):
             if (self.bleed_state in ("DILUTION", "APPENDIX")) and self.weather_manager.timer <= 0:
                 if not (hasattr(self, 'warp_controller') and self.warp_controller.is_active()):
                     self.start_warp("sanctuary")
@@ -4073,11 +4234,31 @@ class GameState:
         
         # Purification: Clear run state and persistent world changes when entering Hub
         from constants import MAX_ACTS
+        self.close_respite_menu()
+        if hasattr(self, "warp_controller") and self.warp_controller and self.warp_controller.is_active():
+            wc_target = getattr(self.warp_controller, "target", None)
+            wc_target_name = getattr(
+                wc_target, "target_name", wc_target if isinstance(wc_target, str) else None
+            )
+            if not (
+                getattr(self.warp_controller, "stage", None) == "THE_VEIL"
+                and wc_target_name == "sanctuary"
+            ):
+                if hasattr(self.warp_controller, "cancel"):
+                    self.warp_controller.cancel(player=self.player)
+                else:
+                    self.warp_controller.stage = "IDLE"
+        self.active_dialogue = None
+        self.active_choice = None
+        self.death_timer = 0.0
         self.world_debris = []
         self.slime_pools = []
         self.active_boss_summons = []
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.coop_victory_event = None
+        self._applied_victory_ids.clear()
+        self._restore_dead_remote_players_hp()
         if hasattr(self, "respite_pulses") and self.respite_pulses is not None:
             self.respite_pulses.clear()
         self.destroyed_prop_ids.clear()
@@ -4187,6 +4368,8 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.coop_victory_event = None
+        self._applied_victory_ids.clear()
 
     def trigger_bloom(self, text, priority=1):
         if priority >= self.bloom_priority or self.bloom_timer <= 0:
@@ -4430,6 +4613,8 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.coop_victory_event = None
+        self._applied_victory_ids.clear()
         self.chronicle_dialog = None
         self.binder_dialog = None
         self.sync_player_binder_scripts(refill_in_sanctuary=True)
@@ -4745,7 +4930,7 @@ class GameState:
         if world_name == "sanctuary":
             target_track = "sanctuary_hub.ogg"
         if (
-            getattr(self.stats, 'data', {}).get("last_run_result") == "VICTORY"
+            getattr(self.stats, 'data', {}).get("last_run_result") in ("VICTORY", "STITCH_VICTORY")
             and world_name in ("final_boss", "night_boss_arena")
         ):
             self.player.active_track_name = "victory_theme.ogg"

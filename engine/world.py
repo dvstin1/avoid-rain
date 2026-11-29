@@ -179,6 +179,9 @@ class WarpPortal(GameObject):
                 target_x, target_y = game_state.world.player_start
                 print(f"[DEBUG] Using destination player_start override: ({target_x}, {target_y})")
 
+            if hasattr(game_state, "_resolve_coop_spawn_position"):
+                target_x, target_y = game_state._resolve_coop_spawn_position(float(target_x), float(target_y))
+
             print(f"[DEBUG] Setting player physical position: ({target_x}, {target_y})")
             game_state.player.x = float(target_x)
             game_state.player.y = float(target_y)
