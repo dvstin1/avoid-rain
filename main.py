@@ -518,6 +518,7 @@ def get_movement_actions(state):
 
 def parse_args(argv=None) -> argparse.Namespace:
     """Parse CLI flags for Avoid Rain."""
+    from constants import LAN_PORT
     parser = argparse.ArgumentParser(description="Avoid Rain")
     parser.add_argument("--fullscreen", action="store_true", help="Run in fullscreen mode")
     parser.add_argument(
@@ -525,7 +526,51 @@ def parse_args(argv=None) -> argparse.Namespace:
         action="store_true",
         help="Skip opening all LAN/co-op network sockets (avoids Windows Firewall prompts)",
     )
+    parser.add_argument(
+        "--lan-port",
+        type=int,
+        default=LAN_PORT,
+        help="Base LAN discovery/control port (default: 55555)",
+    )
+    parser.add_argument(
+        "--udp-port",
+        type=int,
+        default=None,
+        help="Optional local UDP port override for multi-process local LAN testing",
+    )
+    parser.add_argument(
+        "--auto-host",
+        action="store_true",
+        help="Skip title screen, enter Sanctuary, and start hosting immediately",
+    )
+    parser.add_argument(
+        "--auto-join",
+        type=str,
+        default=None,
+        metavar="HOST_IP",
+        help="Skip title screen, enter Sanctuary, and join the given host IP immediately",
+    )
     return parser.parse_args(argv)
+
+
+def configure_auto_coop_session(args: argparse.Namespace, state, renderer=None) -> bool:
+    """Apply --auto-host / --auto-join startup flags when not --offline; returns in_title."""
+    if getattr(args, "offline", False) or getattr(state, "offline_only", False):
+        return True
+    auto_host = bool(getattr(args, "auto_host", False))
+    auto_join = getattr(args, "auto_join", None)
+    if not auto_host and not auto_join:
+        return True
+    state.online_mode = True
+    state.on_enter_sanctuary()
+    if renderer is not None and hasattr(renderer, "invalidate_static_world"):
+        renderer.invalidate_static_world()
+    if auto_host:
+        state.network_manager.start_hosting()
+    elif auto_join:
+        if state.network_manager.connect_to_host(str(auto_join)):
+            state.network_manager.send_full_state(state.get_full_player_state())
+    return False
 
 
 def main():
@@ -556,10 +601,23 @@ def main():
 
     provisional_state = None
     try:
-        state = GameState(stats=None, stats_path=None, auto_load=True, offline_only=args.offline)
+        state = GameState(
+            stats=None,
+            stats_path=None,
+            auto_load=True,
+            offline_only=args.offline,
+            lan_port=args.lan_port,
+            local_udp_port=args.udp_port,
+        )
     except Exception:
         from engine.stats import StatisticsTracker
-        state = GameState(stats=StatisticsTracker(), auto_load=False, offline_only=args.offline)
+        state = GameState(
+            stats=StatisticsTracker(),
+            auto_load=False,
+            offline_only=args.offline,
+            lan_port=args.lan_port,
+            local_udp_port=args.udp_port,
+        )
 
     def shutdown_handler():
         try:
@@ -610,7 +668,7 @@ def main():
     controls_menu = ControlsConfigMenu()
     title_transition = TitleTransition()
     
-    in_title = True
+    in_title = configure_auto_coop_session(args, state, renderer=renderer)
     running = True
 
     try:

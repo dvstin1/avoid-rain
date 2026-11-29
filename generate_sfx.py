@@ -1642,7 +1642,7 @@ SOUND_RECIPES: Dict[str, Tuple[str, Dict]] = {
     "player_block.ogg": ("hit_armor", {"duration": 0.35, "thud_level": 1.0, "ring_level": 0.35, "ring_decay": 0.08,
                                        "ring_hz": 620.0}),
     "flask_use.ogg": ("splash", {"duration": 0.7, "burst_level": 0.3, "slosh_level": 0.8, "bubble_count": 3,
-                                 "tink": True, "tink_time": 0.42}),
+                                 "tink": True, "tink_time": 0.42, "tink_level": 0.15}),
     "page_pickup.ogg": ("rustle", {"peak": 0.7}),
     "weapon_swap.ogg": ("slash", {"duration": 0.36, "sweep_start_hz": 1800.0, "sweep_end_hz": 3800.0,
                                   "sweep_q": 3.0, "peak_pos": 0.6, "ring_level": 0.4, "ring_hz": 1900.0,

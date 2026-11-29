@@ -246,6 +246,8 @@ class GameState:
         stats_path: Optional[str] = None,
         auto_load: bool = True,
         offline_only: bool = False,
+        lan_port: Optional[int] = None,
+        local_udp_port: Optional[int] = None,
     ):
         from engine.maps import create_world
         from engine.world import LevelLoader
@@ -403,7 +405,12 @@ class GameState:
             p_name = self.stats.data.get("player_name", DEFAULT_PLAYER_NAME)
             
         self.offline_only = bool(offline_only)
-        self.network_manager = NetworkManager(identity=p_name, offline_only=self.offline_only)
+        self.network_manager = NetworkManager(
+            port=lan_port,
+            identity=p_name,
+            local_udp_port=local_udp_port,
+            offline_only=self.offline_only,
+        )
         self.network_manager.local_state_provider = self.get_local_state
         self.network_manager.remote_state_handler = self.apply_remote_state
         self.network_manager.on_disconnect_callback = self.on_network_disconnect

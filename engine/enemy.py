@@ -2290,6 +2290,7 @@ class GaleVaneRaptorBoss(NightBoss):
             BOSS_BOLT_SPEED,
             GALE_RAPTOR_BOLT_COUNT_P1,
             GALE_RAPTOR_BOLT_COUNT_P2,
+            GALE_RAPTOR_BOLT_SPEED_MULT,
             GALE_RAPTOR_BOLT_SPREAD_DEG,
         )
         net = getattr(state, "network_manager", None)
@@ -2301,7 +2302,11 @@ class GaleVaneRaptorBoss(NightBoss):
         spread_rad = math.radians(float(GALE_RAPTOR_BOLT_SPREAD_DEG))
         half = (count - 1) * 0.5
         dmg = float(BOSS_BOLT_DAMAGE) * float(getattr(self, "damage_multiplier", 1.0))
-        bolt_speed = float(BOSS_BOLT_SPEED) * (1.12 if self.phase >= 2 else 1.0)
+        bolt_speed = (
+            float(BOSS_BOLT_SPEED)
+            * float(GALE_RAPTOR_BOLT_SPEED_MULT)
+            * (1.12 if self.phase >= 2 else 1.0)
+        )
         for idx in range(count):
             ang = base_angle + (idx - half) * spread_rad
             self.ink_bolts.append({

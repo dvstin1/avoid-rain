@@ -81,12 +81,12 @@ def roll_drop(source_tier: int, position: tuple, state: any):
     Roll for a loot drop based on the source tier and position.
     
     Tier 4 (Barrels / Basic Chests):
-    - Barrel: 15% drop chance.
+    - Barrel: BARREL_DROP_CHANCE (18%) drop chance.
     - Chest: 100% drop chance (not yet implemented in world).
     - Reward: Minor Instants (1-3 pages or heal).
     
     Tier 3 (Standard Minor Enemies):
-    - 5% drop chance.
+    - ENEMY_PAGE_DROP_CHANCE (9%) drop chance.
     - Reward: Flat currency packet (5-10 pages).
     
     Tier 2 (Mini-Bosses):
@@ -98,13 +98,13 @@ def roll_drop(source_tier: int, position: tuple, state: any):
     - Reward: Choice of Fates (Stat Choice).
     """
     import random
-    from constants import scale_pages_for_act
+    from constants import BARREL_DROP_CHANCE, ENEMY_PAGE_DROP_CHANCE, scale_pages_for_act
     x, y = position
     act_num = int(getattr(state, "current_act", 1) or 1)
     
     if source_tier == 4:
         # Assuming Barrel for now as they are the only Tier 4 in-game
-        if random.random() < 0.15:
+        if random.random() < BARREL_DROP_CHANCE:
             if random.random() < 0.5:
                 amt = scale_pages_for_act(random.randint(1, 3), act_num)
                 state.loot.append(TornPage(x, y, amount=amt))
@@ -112,7 +112,7 @@ def roll_drop(source_tier: int, position: tuple, state: any):
                 state.loot.append(HealItem(x, y))
                 
     elif source_tier == 3:
-        if random.random() < 0.05:
+        if random.random() < ENEMY_PAGE_DROP_CHANCE:
             amt = scale_pages_for_act(random.randint(5, 10), act_num)
             state.loot.append(TornPage(x, y, amount=amt))
             

@@ -459,6 +459,9 @@ class NetworkManager:
             if response.get("status") == "ACCEPTED":
                 self.server_address = address
                 self.server_peer_id = response.get("peer_id")
+                resp_udp_port = response.get("udp_port")
+                if isinstance(resp_udp_port, int) and resp_udp_port > 0:
+                    self.host_udp_port = resp_udp_port
                 self.server_last_seen = time.time()
                 self.is_connected = True
                 self._ever_connected = True
@@ -773,6 +776,7 @@ class NetworkManager:
                     "status": "ACCEPTED",
                     "peer_id": self.peer_id,
                     "identity": self.identity,
+                    "udp_port": self.local_udp_port,
                     "restored_state": restored,
                 }
                 if self.host_status_provider:
