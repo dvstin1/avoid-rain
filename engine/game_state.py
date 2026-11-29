@@ -318,6 +318,9 @@ class GameState:
         self.active_respite = None
         self.respite_rested_during_menu: bool = False
         self.respite_ready: bool = False
+        self.pending_boss_rewards: list[dict] = []
+        self._applied_boss_reward_ids: set[str] = set()
+        self._boss_reward_seq: int = 0
         self.chronicle_dialog: Optional[dict] = None
         self.binder_dialog: Optional[dict] = None
         self.sync_player_binder_scripts(
@@ -611,6 +614,8 @@ class GameState:
         self.active_respite = None
         self.respite_rested_during_menu = False
         self.respite_ready = False
+        self.pending_boss_rewards.clear()
+        self._applied_boss_reward_ids.clear()
         if hasattr(self, "warp_controller") and self.warp_controller:
             if hasattr(self.warp_controller, "cancel"):
                 self.warp_controller.cancel(player=self.player)
@@ -816,6 +821,7 @@ class GameState:
             ]
             state["destroyed_props"] = list(self.destroyed_prop_ids)
             state["defeated_miniboss_ids"] = list(self.defeated_miniboss_ids)
+            state["boss_rewards"] = list(self.pending_boss_rewards)
             state["current_act"] = self.current_act
             state["act_warp_target"] = self.act_warp_target
             state["empowered_act"] = bool(self.empowered_act)
@@ -1295,6 +1301,7 @@ class GameState:
                     )
 
             self._try_complete_party_respite_exit()
+            self._apply_remote_boss_rewards(data.get("boss_rewards"))
 
             if self.in_sanctuary and self.waiting_for_host_run:
                 return
@@ -1344,6 +1351,59 @@ class GameState:
                 if not (hasattr(self, 'warp_controller') and self.warp_controller.is_active()):
                     self.start_warp("night_boss_arena", confirmed=True, full_heal=True)
 
+
+    def _apply_remote_boss_rewards(self, boss_rewards) -> None:
+        """Idempotently materialize Host-replicated Night Boss rewards for active runner Clients."""
+        if not boss_rewards or not isinstance(boss_rewards, list):
+            return
+        from engine.loot import ChoiceOfFates, HealItem, TornPage
+        from engine.world import WeaponPickup
+
+        for reward in boss_rewards:
+            if not isinstance(reward, dict):
+                continue
+            reward_id = reward.get("reward_id")
+            if not reward_id or reward_id in self._applied_boss_reward_ids:
+                continue
+            self._applied_boss_reward_ids.add(str(reward_id))
+            if bool(getattr(self, "in_sanctuary", False)):
+                continue
+
+            rx = float(reward.get("x", 0.0))
+            ry = float(reward.get("y", 0.0))
+            scraps = int(reward.get("margin_scraps", 0) or 0)
+            if scraps > 0 and self.stats is not None:
+                if hasattr(self.stats, "add_margin_scraps"):
+                    self.stats.add_margin_scraps(scraps)
+                else:
+                    self.stats.data["margin_scraps"] = int(
+                        self.stats.data.get("margin_scraps", 0)
+                    ) + scraps
+                scrap_label = "Margin Scrap" if scraps == 1 else "Margin Scraps"
+                self.trigger_bloom(f"NIGHT BOSS DEFEATED (+{scraps} {scrap_label})", priority=2)
+            else:
+                self.trigger_bloom("NIGHT BOSS DEFEATED", priority=2)
+
+            if reward.get("has_choice_of_fates", True):
+                if not any(isinstance(item, ChoiceOfFates) for item in self.loot):
+                    self.loot.append(ChoiceOfFates(rx, ry))
+
+            torn_pages = int(reward.get("torn_pages", 0) or 0)
+            if torn_pages > 0:
+                self.loot.append(TornPage(rx + 20.0, ry, amount=torn_pages))
+
+            heal_count = int(reward.get("heal_items", 0) or 0)
+            for idx in range(heal_count):
+                hx = rx - 20.0 if idx % 2 == 0 else rx
+                hy = ry if idx % 2 == 0 else ry + 20.0
+                self.loot.append(HealItem(hx, hy))
+
+            world = getattr(self, "world", None)
+            if world is not None and hasattr(world, "interactables"):
+                for w_entry in reward.get("weapons", []) or []:
+                    if isinstance(w_entry, (list, tuple)) and len(w_entry) >= 3 and isinstance(w_entry[2], dict):
+                        wx, wy, w_data = float(w_entry[0]), float(w_entry[1]), dict(w_entry[2])
+                        world.interactables.append(WeaponPickup((wx, wy), w_data))
 
     def _sync_enemies_from_host(self, enemy_data_list):
         remote_enemies = {int(e_data["id"]): e_data for e_data in enemy_data_list if "id" in e_data}
@@ -2556,7 +2616,11 @@ class GameState:
                     try:
                         if getattr(enemy, 'is_miniboss', False) and getattr(enemy, 'id', None):
                             self.defeated_miniboss_ids.add(enemy.id)
-                        if getattr(enemy, 'name', '') == "Night Boss" and self.stats:
+                        is_night_boss = getattr(enemy, 'name', '') == "Night Boss"
+                        scrap_reward = 0
+                        pre_loot_ids = set()
+                        pre_interactable_ids = set()
+                        if is_night_boss:
                             from constants import (
                                 SCRAPS_REWARD_NIGHT_BOSS_BASE,
                                 SCRAPS_REWARD_NIGHT_BOSS_EMPOWERED,
@@ -2565,18 +2629,58 @@ class GameState:
                             scrap_reward = (
                                 SCRAPS_REWARD_NIGHT_BOSS_EMPOWERED if is_emp else SCRAPS_REWARD_NIGHT_BOSS_BASE
                             )
-                            if hasattr(self.stats, "add_margin_scraps"):
-                                self.stats.add_margin_scraps(scrap_reward)
-                            else:
-                                self.stats.data["margin_scraps"] = int(
-                                    self.stats.data.get("margin_scraps", 0)
-                                ) + scrap_reward
+                            if self.stats:
+                                if hasattr(self.stats, "add_margin_scraps"):
+                                    self.stats.add_margin_scraps(scrap_reward)
+                                else:
+                                    self.stats.data["margin_scraps"] = int(
+                                        self.stats.data.get("margin_scraps", 0)
+                                    ) + scrap_reward
+                            pre_loot_ids = {id(item) for item in self.loot}
+                            world = getattr(self, "world", None)
+                            if world is not None and hasattr(world, "interactables"):
+                                pre_interactable_ids = {id(obj) for obj in world.interactables}
                         if hasattr(enemy, 'on_death'): enemy.on_death(self)
                         self.enemies.remove(enemy)
                         if audio_manager: audio_manager.play_sfx("enemy_death.ogg")
-                        from engine.loot import roll_drop
+                        from engine.loot import HealItem, TornPage, roll_drop
                         tier = getattr(enemy, 'loot_tier', 3)
                         roll_drop(tier, (enemy.x, enemy.y), self)
+                        if is_night_boss:
+                            from engine.world import WeaponPickup
+                            new_loot = [item for item in self.loot if id(item) not in pre_loot_ids]
+                            torn_pages = sum(
+                                int(getattr(item, "amount", 0))
+                                for item in new_loot
+                                if isinstance(item, TornPage)
+                            )
+                            heal_items = sum(1 for item in new_loot if isinstance(item, HealItem))
+                            new_weapons = []
+                            world = getattr(self, "world", None)
+                            if world is not None and hasattr(world, "interactables"):
+                                for obj in world.interactables:
+                                    if id(obj) not in pre_interactable_ids and isinstance(obj, WeaponPickup):
+                                        new_weapons.append(
+                                            [
+                                                round(float(obj.x), 1),
+                                                round(float(obj.y), 1),
+                                                dict(getattr(obj, "weapon_data", {})),
+                                            ]
+                                        )
+                            self._boss_reward_seq += 1
+                            reward_entry = {
+                                "reward_id": f"boss_reward_{id(enemy)}_{self._boss_reward_seq}",
+                                "x": round(float(enemy.x), 1),
+                                "y": round(float(enemy.y), 1),
+                                "margin_scraps": int(scrap_reward),
+                                "has_choice_of_fates": True,
+                                "torn_pages": int(torn_pages),
+                                "heal_items": int(heal_items),
+                                "weapons": new_weapons,
+                            }
+                            self.pending_boss_rewards.append(reward_entry)
+                            if len(self.pending_boss_rewards) > 8:
+                                self.pending_boss_rewards = self.pending_boss_rewards[-8:]
                     except Exception: pass
 
         from engine.physics import resolve_enemy_player_collision
@@ -3856,6 +3960,8 @@ class GameState:
         self.world_debris = []
         self.slime_pools = []
         self.active_boss_summons = []
+        self.pending_boss_rewards.clear()
+        self._applied_boss_reward_ids.clear()
         if hasattr(self, "respite_pulses") and self.respite_pulses is not None:
             self.respite_pulses.clear()
         self.destroyed_prop_ids.clear()
@@ -3963,6 +4069,8 @@ class GameState:
         self.active_dialogue = self.active_choice = self.active_respite = None
         self.respite_rested_during_menu = False
         self.respite_ready = False
+        self.pending_boss_rewards.clear()
+        self._applied_boss_reward_ids.clear()
 
     def trigger_bloom(self, text, priority=1):
         if priority >= self.bloom_priority or self.bloom_timer <= 0:
@@ -4204,6 +4312,8 @@ class GameState:
         self.active_respite = None
         self.respite_rested_during_menu = False
         self.respite_ready = False
+        self.pending_boss_rewards.clear()
+        self._applied_boss_reward_ids.clear()
         self.chronicle_dialog = None
         self.binder_dialog = None
         self.sync_player_binder_scripts(refill_in_sanctuary=True)

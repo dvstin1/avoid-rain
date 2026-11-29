@@ -122,8 +122,9 @@ def roll_drop(source_tier: int, position: tuple, state: any):
         state.loot.append(TornPage(x, y, amount=amt))
         
     elif source_tier == 1:
-        # Choice of Fates + Bonus Loot
-        state.loot.append(ChoiceOfFates(x, y))
+        # Choice of Fates + Bonus Loot (deduplicated if boss.on_death already spawned one)
+        if not any(isinstance(item, ChoiceOfFates) for item in state.loot):
+            state.loot.append(ChoiceOfFates(x, y))
         # 50% chance for a Tier 2 currency bundle as well
         if random.random() < 0.5:
             amt = scale_pages_for_act(random.randint(20, 50), act_num)
