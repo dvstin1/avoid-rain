@@ -768,3 +768,197 @@ def test_disruptive_host_promotion_lowest_peer_id():
         survivor_high.network_manager.stop_network()
         survivor_low.network_manager.stop_network()
         old_host.network_manager.stop_network()
+
+
+def _pick_free_udp_port() -> int:
+    """Allocate a free ephemeral UDP port on 127.0.0.1."""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _pick_free_lan_ports() -> tuple[int, int, int]:
+    """Reserve a free LAN base port P (with P, P+1, P+2 available) and distinct Host/Client UDP ports."""
+    import socket
+
+    for _ in range(40):
+        base = _pick_free_udp_port()
+        if base > 60000:
+            continue
+        socks = []
+        try:
+            s_disc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s_disc.bind(("127.0.0.1", base))
+            socks.append(s_disc)
+            s_tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s_tcp.bind(("127.0.0.1", base + 1))
+            socks.append(s_tcp)
+            s_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s_udp.bind(("127.0.0.1", base + 2))
+            socks.append(s_udp)
+            client_udp = _pick_free_udp_port()
+            while client_udp in (base, base + 1, base + 2):
+                client_udp = _pick_free_udp_port()
+            return base, base + 2, client_udp
+        except OSError:
+            continue
+        finally:
+            for sock in socks:
+                sock.close()
+    raise RuntimeError("Could not reserve free LAN ports on 127.0.0.1")
+
+
+def test_live_socket_biome_night_boss_sync_and_client_rejoin_restoration():
+    """Verify live-socket biome Night Boss instantiation/sync and mid-run Client reconnect state restoration."""
+    from engine.actor import ActorState
+    from engine.enemy import GaleVaneRaptorBoss, NightBoss
+
+    lan_port, host_udp_port, client_udp_port = _pick_free_lan_ports()
+    rejoin_udp_port = _pick_free_udp_port()
+    while rejoin_udp_port in (lan_port, lan_port + 1, host_udp_port, client_udp_port):
+        rejoin_udp_port = _pick_free_udp_port()
+
+    host_state = GameState(auto_load=False, lan_port=lan_port, local_udp_port=host_udp_port)
+    client_state = GameState(auto_load=False, lan_port=lan_port, local_udp_port=client_udp_port)
+    rejoining_client = GameState(auto_load=False, lan_port=lan_port, local_udp_port=rejoin_udp_port)
+
+    try:
+        # Configure active Windy Ridge Act 1 run on both Host and Client
+        host_state.network_manager.identity = "BossSyncHost"
+        host_state.world.name = "generated_world"
+        host_state.in_sanctuary = False
+        host_state.host_in_run = True
+        host_state.current_act = 1
+        host_state.run_biomes = {"act1": "windy_ridge"}
+        host_state.weather_manager.damage_enabled = False
+        host_state.enemies = []
+
+        # Spawn biome-specific Night Boss (GaleVaneRaptorBoss) on Host
+        raptor = GaleVaneRaptorBoss(640.0, 520.0, hp=480.0)
+        raptor.network_id = 9001
+        raptor.state = ActorState.WIND_UP
+        host_state.enemies.append(raptor)
+        host_state.network_manager.start_hosting()
+
+        # Connect Client in the same Windy Ridge run
+        returning_name = "ReturningScholar"
+        client_state.network_manager.identity = returning_name
+        client_state.world.name = "generated_world_client"
+        client_state.in_sanctuary = False
+        client_state.current_act = 1
+        client_state.run_biomes = {"act1": "windy_ridge"}
+        client_state.weather_manager.damage_enabled = False
+        client_state.enemies = []
+
+        assert client_state.network_manager.connect_to_host("127.0.0.1") is True
+
+        # 1. Verify live UDP sync instantiates GaleVaneRaptorBoss (not generic NightBoss) with x, y, hp, state
+        synced_boss = None
+        for _ in range(40):
+            host_state.drain_network_events()
+            client_state.drain_network_events()
+            synced_boss = next(
+                (e for e in client_state.enemies if getattr(e, "network_id", -1) == 9001),
+                None,
+            )
+            if synced_boss is not None and synced_boss.state == ActorState.WIND_UP:
+                break
+            time.sleep(0.05)
+
+        assert synced_boss is not None, "Client did not spawn synced Night Boss from Host UDP state"
+        assert type(synced_boss) is GaleVaneRaptorBoss, (
+            f"Expected GaleVaneRaptorBoss, got {type(synced_boss).__name__} (generic NightBoss={NightBoss.__name__})"
+        )
+        assert synced_boss.x == pytest.approx(640.0, abs=1.0)
+        assert synced_boss.y == pytest.approx(520.0, abs=1.0)
+        assert synced_boss.hp == pytest.approx(480.0, abs=1.0)
+        assert synced_boss.state == ActorState.WIND_UP
+
+        # Mutate Host boss position, HP, and combat state and verify Client mirrors live updates
+        raptor.x = 712.5
+        raptor.y = 545.0
+        raptor.hp = 395.0
+        raptor.state = ActorState.STRIKE
+        mirrored_update = False
+        for _ in range(40):
+            host_state.drain_network_events()
+            client_state.drain_network_events()
+            if (
+                abs(synced_boss.x - 712.5) < 1.0
+                and abs(synced_boss.y - 545.0) < 1.0
+                and abs(synced_boss.hp - 395.0) < 1.0
+                and synced_boss.state == ActorState.STRIKE
+            ):
+                mirrored_update = True
+                break
+            time.sleep(0.05)
+        assert mirrored_update is True, (
+            f"Client failed to mirror boss update: x={synced_boss.x}, y={synced_boss.y}, "
+            f"hp={synced_boss.hp}, state={synced_boss.state}"
+        )
+
+        # 2. Client caches mid-run progression (HP, level/stats, weapons inventory, flasks), disconnects, and rejoins
+        client_state.player.x = 735.0
+        client_state.player.y = 410.0
+        client_state.player.stats = {
+            "attack_modifier": 8,
+            "max_hp_modifier": 40,
+            "edification": 4,
+        }
+        client_state.player.hp = 92.5
+        client_state.player.flask_charges = 2
+        client_state.player.weapons = [
+            {"name": "Initial Quill", "damage": 20},
+            {"name": "Gale-Forged Nib", "damage": 38, "rarity": "anomalous"},
+        ]
+        client_state.player.active_weapon_idx = 1
+        client_state.network_manager.send_full_state(client_state.get_full_player_state())
+
+        cached_on_host = False
+        for _ in range(40):
+            host_state.drain_network_events()
+            if returning_name in host_state.cached_client_states:
+                cached_on_host = True
+                break
+            time.sleep(0.05)
+        assert cached_on_host is True, "Host failed to cache Client full profile before disconnect"
+
+        # Disconnect original Client mid-run
+        orig_peer_id = client_state.network_manager.peer_id
+        client_state.network_manager.stop_network()
+        for _ in range(25):
+            host_state.drain_network_events()
+            if orig_peer_id not in host_state.network_manager.connected_peers:
+                break
+            time.sleep(0.05)
+        assert orig_peer_id not in host_state.network_manager.connected_peers
+
+        # Fresh Client reconnects with the same player_name -> Host restores cached profile over live TCP HANDSHAKE
+        rejoining_client.network_manager.identity = returning_name
+        assert rejoining_client.player.stats.get("edification", 1) == 1
+        assert len(rejoining_client.player.weapons) == 1
+
+        assert rejoining_client.network_manager.connect_to_host("127.0.0.1") is True
+        rejoining_client.drain_network_events()
+
+        assert rejoining_client.player.hp == pytest.approx(92.5)
+        assert rejoining_client.player.stats["edification"] == 4
+        assert rejoining_client.player.stats["attack_modifier"] == 8
+        assert rejoining_client.player.stats["max_hp_modifier"] == 40
+        assert rejoining_client.player.flask_charges == 2
+        assert rejoining_client.player.active_weapon_idx == 1
+        assert [w["name"] for w in rejoining_client.player.weapons] == [
+            "Initial Quill",
+            "Gale-Forged Nib",
+        ]
+        assert rejoining_client.player.x == pytest.approx(735.0)
+        assert rejoining_client.player.y == pytest.approx(410.0)
+    finally:
+        rejoining_client.network_manager.stop_network()
+        client_state.network_manager.stop_network()
+        host_state.network_manager.stop_network()
+        rejoining_client.shutdown_save_worker(timeout=1.0)
+        client_state.shutdown_save_worker(timeout=1.0)
+        host_state.shutdown_save_worker(timeout=1.0)

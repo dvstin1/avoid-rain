@@ -397,3 +397,413 @@ def test_two_process_local_lan_coop_handshake_map_and_udp_sync():
                         proc.wait(timeout=2.0)
                 if proc.stdout is not None:
                     proc.stdout.close()
+
+
+_ACT1_HOST_WORKER_CODE = r"""
+import json, os, sys, time
+import main as game_main
+from engine.game_state import GameState
+
+lan_port = int(sys.argv[1])
+udp_port = int(sys.argv[2])
+warp_flag_path = sys.argv[3]
+snapshot_path = sys.argv[4]
+
+def _capture_world_snapshot(st):
+    enemies = sorted(
+        (
+            [type(e).__name__, str(getattr(e, "name", "")), round(float(e.x), 1), round(float(e.y), 1)]
+            for e in st.enemies
+        )
+    )
+    interactables = sorted(
+        (
+            [type(o).__name__, str(getattr(o, "name", "")), round(float(o.x), 1), round(float(o.y), 1)]
+            for o in st.world.interactables
+        )
+    )
+    return {
+        "in_sanctuary": bool(st.in_sanctuary),
+        "world_name": str(getattr(st.world, "name", "")),
+        "active_biome": str(st._resolve_active_biome_key()),
+        "grid_height": len(st.world.grid),
+        "grid_width": len(st.world.grid[0]) if st.world.grid else 0,
+        "grid": [list(row) for row in st.world.grid],
+        "boss_coords_list": list(getattr(st.world, "boss_coords_list", []) or []),
+        "player_start": [float(st.world.player_start[0]), float(st.world.player_start[1])],
+        "enemies": enemies,
+        "interactables": interactables,
+    }
+
+args = game_main.parse_args(["--lan-port", str(lan_port), "--udp-port", str(udp_port), "--auto-host"])
+state = GameState(
+    auto_load=False,
+    offline_only=args.offline,
+    lan_port=args.lan_port,
+    local_udp_port=args.udp_port,
+)
+state.network_manager.identity = "Act1Host"
+try:
+    in_title = game_main.configure_auto_coop_session(args, state)
+    assert in_title is False
+    assert state.in_sanctuary is True
+    assert state.world.name == "sanctuary"
+    assert state.network_manager.network_mode == "HOST"
+    state.player.x, state.player.y = 420.0, 260.0
+    print("EVENT:" + json.dumps({"event": "HOST_READY", "tcp_port": state.network_manager.tcp_port}), flush=True)
+
+    # Stage 1: Wait for Client handshake & Sanctuary remote_players visibility
+    deadline = time.time() + 15.0
+    sanctuary_peer = None
+    while time.time() < deadline:
+        state.drain_network_events()
+        for peer_data in state.network_manager.remote_players.values():
+            if peer_data.get("identity") == "Act1Guest":
+                sanctuary_peer = dict(peer_data)
+                break
+        if sanctuary_peer is not None and len(state.network_manager.connected_peers) >= 1:
+            break
+        time.sleep(0.03)
+    assert sanctuary_peer is not None, "Host never saw Act1Guest in Sanctuary"
+    stage1_info = {
+        "in_sanctuary": bool(state.in_sanctuary),
+        "world_name": str(state.world.name),
+        "connected_peer_count": len(state.network_manager.connected_peers),
+        "peer_identity": sanctuary_peer.get("identity"),
+    }
+    print("EVENT:" + json.dumps({"event": "HOST_SANCTUARY_SYNCED"}), flush=True)
+
+    # Wait for parent signal after BOTH Host and Client finish Stage 1
+    flag_deadline = time.time() + 15.0
+    while time.time() < flag_deadline and not os.path.exists(warp_flag_path):
+        state.drain_network_events()
+        time.sleep(0.03)
+    assert os.path.exists(warp_flag_path), "Host timed out waiting for warp_flag_path"
+
+    # Stage 2: Launch Chronicle Act 1 run (Windy Ridge)
+    state.start_two_act_run("windy_ridge", "swamp_mire")
+    assert state.in_sanctuary is False
+    assert state.world.name == "generated_world"
+    act1_snap = _capture_world_snapshot(state)
+    start_x, start_y = act1_snap["player_start"]
+    target_host_x, target_host_y = round(start_x + 80.0, 1), round(start_y + 40.0, 1)
+    target_client_x, target_client_y = round(start_x - 60.0, 1), round(start_y + 70.0, 1)
+    state.player.x, state.player.y = target_host_x, target_host_y
+    print("EVENT:" + json.dumps({"event": "HOST_ACT1_LAUNCHED"}), flush=True)
+
+    # Stage 3: Pump network until Client warps into Act 1 and sends updated Act 1 UDP position
+    sync_deadline = time.time() + 25.0
+    act1_peer = None
+    while time.time() < sync_deadline:
+        state.drain_network_events()
+        for peer_data in state.network_manager.remote_players.values():
+            if (
+                peer_data.get("identity") == "Act1Guest"
+                and not bool(peer_data.get("in_sanctuary", True))
+                and abs(float(peer_data.get("x", 0.0)) - target_client_x) < 2.0
+                and abs(float(peer_data.get("y", 0.0)) - target_client_y) < 2.0
+            ):
+                act1_peer = dict(peer_data)
+                break
+        if act1_peer is not None:
+            keep_until = time.time() + 0.6
+            while time.time() < keep_until:
+                state.drain_network_events()
+                time.sleep(0.03)
+            break
+        time.sleep(0.03)
+    assert act1_peer is not None, "Host never received Client Act 1 UDP position"
+
+    payload = {
+        "stage1": stage1_info,
+        "act1": act1_snap,
+        "act1_remote_peer": {
+            "identity": act1_peer.get("identity"),
+            "x": float(act1_peer.get("x", 0.0)),
+            "y": float(act1_peer.get("y", 0.0)),
+            "in_sanctuary": bool(act1_peer.get("in_sanctuary", True)),
+        },
+        "expected_host_pos": [target_host_x, target_host_y],
+        "expected_client_pos": [target_client_x, target_client_y],
+    }
+    with open(snapshot_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    print("EVENT:" + json.dumps({"event": "HOST_DONE"}), flush=True)
+finally:
+    state.network_manager.stop_network()
+    state.shutdown_save_worker(timeout=1.0)
+"""
+
+_ACT1_CLIENT_WORKER_CODE = r"""
+import json, sys, time
+import main as game_main
+from engine.game_state import GameState
+
+lan_port = int(sys.argv[1])
+udp_port = int(sys.argv[2])
+snapshot_path = sys.argv[3]
+
+def _capture_world_snapshot(st):
+    enemies = sorted(
+        (
+            [type(e).__name__, str(getattr(e, "name", "")), round(float(e.x), 1), round(float(e.y), 1)]
+            for e in st.enemies
+        )
+    )
+    interactables = sorted(
+        (
+            [type(o).__name__, str(getattr(o, "name", "")), round(float(o.x), 1), round(float(o.y), 1)]
+            for o in st.world.interactables
+        )
+    )
+    return {
+        "in_sanctuary": bool(st.in_sanctuary),
+        "world_name": str(getattr(st.world, "name", "")),
+        "active_biome": str(st._resolve_active_biome_key()),
+        "grid_height": len(st.world.grid),
+        "grid_width": len(st.world.grid[0]) if st.world.grid else 0,
+        "grid": [list(row) for row in st.world.grid],
+        "boss_coords_list": list(getattr(st.world, "boss_coords_list", []) or []),
+        "player_start": [float(st.world.player_start[0]), float(st.world.player_start[1])],
+        "enemies": enemies,
+        "interactables": interactables,
+    }
+
+args = game_main.parse_args(["--lan-port", str(lan_port), "--udp-port", str(udp_port), "--auto-join", "127.0.0.1"])
+state = GameState(
+    auto_load=False,
+    offline_only=args.offline,
+    lan_port=args.lan_port,
+    local_udp_port=args.udp_port,
+)
+state.network_manager.identity = "Act1Guest"
+try:
+    in_title = game_main.configure_auto_coop_session(args, state)
+    assert in_title is False
+    assert state.in_sanctuary is True
+    assert state.world.name == "sanctuary"
+    assert state.network_manager.is_connected is True
+    assert state.network_manager.network_mode == "CLIENT"
+    state.player.x, state.player.y = 510.0, 310.0
+
+    # Stage 1: Wait for mutual Sanctuary visibility and _seen_host_in_sanctuary
+    deadline = time.time() + 15.0
+    sanctuary_peer = None
+    while time.time() < deadline:
+        state.drain_network_events()
+        for peer_data in state.network_manager.remote_players.values():
+            if peer_data.get("identity") == "Act1Host":
+                sanctuary_peer = dict(peer_data)
+                break
+        if sanctuary_peer is not None and state._seen_host_in_sanctuary:
+            break
+        time.sleep(0.03)
+    assert sanctuary_peer is not None and state._seen_host_in_sanctuary
+    stage1_info = {
+        "in_sanctuary": bool(state.in_sanctuary),
+        "world_name": str(state.world.name),
+        "seen_host_in_sanctuary": bool(state._seen_host_in_sanctuary),
+        "peer_identity": sanctuary_peer.get("identity"),
+    }
+    print("EVENT:" + json.dumps({"event": "CLIENT_SANCTUARY_SYNCED"}), flush=True)
+
+    # Stage 2: Pump until Host launches Act 1 and Client auto-runs join_host_active_run() -> MAP_RESPONSE
+    warp_deadline = time.time() + 25.0
+    while time.time() < warp_deadline:
+        state.drain_network_events()
+        if not state.in_sanctuary and state.world.name == "generated_world_client":
+            break
+        time.sleep(0.03)
+    assert state.in_sanctuary is False, "Client failed to transition out of Sanctuary"
+    assert state.world.name == "generated_world_client"
+    act1_snap = _capture_world_snapshot(state)
+    start_x, start_y = act1_snap["player_start"]
+    target_host_x, target_host_y = round(start_x + 80.0, 1), round(start_y + 40.0, 1)
+    target_client_x, target_client_y = round(start_x - 60.0, 1), round(start_y + 70.0, 1)
+    state.player.x, state.player.y = target_client_x, target_client_y
+    print("EVENT:" + json.dumps({"event": "CLIENT_ACT1_WARPED"}), flush=True)
+
+    # Stage 3: Verify bidirectional Act 1 20Hz UDP position sync from Host
+    sync_deadline = time.time() + 20.0
+    act1_peer = None
+    while time.time() < sync_deadline:
+        state.drain_network_events()
+        for peer_data in state.network_manager.remote_players.values():
+            if (
+                peer_data.get("identity") == "Act1Host"
+                and not bool(peer_data.get("in_sanctuary", True))
+                and abs(float(peer_data.get("x", 0.0)) - target_host_x) < 2.0
+                and abs(float(peer_data.get("y", 0.0)) - target_host_y) < 2.0
+            ):
+                act1_peer = dict(peer_data)
+                break
+        if act1_peer is not None:
+            time.sleep(0.35)
+            break
+        time.sleep(0.03)
+    assert act1_peer is not None, "Client never received Host Act 1 UDP position"
+
+    payload = {
+        "stage1": stage1_info,
+        "act1": act1_snap,
+        "act1_remote_peer": {
+            "identity": act1_peer.get("identity"),
+            "x": float(act1_peer.get("x", 0.0)),
+            "y": float(act1_peer.get("y", 0.0)),
+            "in_sanctuary": bool(act1_peer.get("in_sanctuary", True)),
+        },
+    }
+    with open(snapshot_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    print("EVENT:" + json.dumps({"event": "CLIENT_DONE"}), flush=True)
+finally:
+    state.network_manager.stop_network()
+    state.shutdown_save_worker(timeout=1.0)
+"""
+
+
+def test_two_process_sanctuary_to_act1_warp_and_map_parity(tmp_path):
+    """End-to-end two-process LAN co-op: Sanctuary join -> Chronicle Act 1 warp -> identical 440x440 map parity."""
+    lan_port = _pick_free_lan_base_port()
+    host_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+    client_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+    while client_udp_port in (host_udp_port, lan_port, lan_port + 1, lan_port + 2):
+        client_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+
+    warp_flag = tmp_path / "launch_act1.flag"
+    host_snapshot_path = tmp_path / "host_snapshot.json"
+    client_snapshot_path = tmp_path / "client_snapshot.json"
+
+    env = dict(os.environ)
+    env["SDL_VIDEODRIVER"] = "dummy"
+    env["SDL_AUDIODRIVER"] = "dummy"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["TMPDIR"] = str(tmp_path)
+
+    host_proc = None
+    client_proc = None
+    try:
+        host_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _ACT1_HOST_WORKER_CODE,
+                str(lan_port),
+                str(host_udp_port),
+                str(warp_flag),
+                str(host_snapshot_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        ready_ev = _read_event_line(host_proc, "HOST_READY", timeout_s=15.0)
+        assert ready_ev["tcp_port"] == lan_port + 1
+
+        client_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _ACT1_CLIENT_WORKER_CODE,
+                str(lan_port),
+                str(client_udp_port),
+                str(client_snapshot_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+
+        # Stage 1: Verify both processes completed Sanctuary join & mutual visibility
+        _read_event_line(host_proc, "HOST_SANCTUARY_SYNCED", timeout_s=15.0)
+        _read_event_line(client_proc, "CLIENT_SANCTUARY_SYNCED", timeout_s=15.0)
+
+        # Stage 2: Trigger Host Chronicle Act 1 launch and await coordinated warp
+        warp_flag.write_text("launch", encoding="utf-8")
+        _read_event_line(host_proc, "HOST_ACT1_LAUNCHED", timeout_s=25.0)
+        _read_event_line(client_proc, "CLIENT_ACT1_WARPED", timeout_s=25.0)
+
+        # Stage 3: Await Act 1 bidirectional UDP sync & JSON snapshot dumps
+        _read_event_line(host_proc, "HOST_DONE", timeout_s=25.0)
+        _read_event_line(client_proc, "CLIENT_DONE", timeout_s=25.0)
+
+        assert host_proc.wait(timeout=5.0) == 0
+        assert client_proc.wait(timeout=5.0) == 0
+
+        host_data = json.loads(host_snapshot_path.read_text(encoding="utf-8"))
+        client_data = json.loads(client_snapshot_path.read_text(encoding="utf-8"))
+
+        # Stage 1 assertions
+        assert host_data["stage1"]["in_sanctuary"] is True
+        assert host_data["stage1"]["world_name"] == "sanctuary"
+        assert host_data["stage1"]["connected_peer_count"] >= 1
+        assert host_data["stage1"]["peer_identity"] == "Act1Guest"
+
+        assert client_data["stage1"]["in_sanctuary"] is True
+        assert client_data["stage1"]["world_name"] == "sanctuary"
+        assert client_data["stage1"]["seen_host_in_sanctuary"] is True
+        assert client_data["stage1"]["peer_identity"] == "Act1Host"
+
+        # Stage 2 assertions
+        host_act1 = host_data["act1"]
+        client_act1 = client_data["act1"]
+        assert host_act1["in_sanctuary"] is False
+        assert client_act1["in_sanctuary"] is False
+        assert host_act1["world_name"] == "generated_world"
+        assert client_act1["world_name"] == "generated_world_client"
+
+        # Stage 3 assertions: Exact 440x440 Act 1 map, biome, boss coords, enemies & interactables parity
+        assert host_act1["grid_height"] == 440
+        assert host_act1["grid_width"] == 440
+        assert client_act1["grid_height"] == 440
+        assert client_act1["grid_width"] == 440
+        assert host_act1["grid"] == client_act1["grid"]
+
+        assert host_act1["active_biome"] == "windy_ridge"
+        assert client_act1["active_biome"] == host_act1["active_biome"]
+        assert host_act1["boss_coords_list"]
+        assert client_act1["boss_coords_list"] == host_act1["boss_coords_list"]
+
+        assert host_act1["enemies"]
+        assert len(client_act1["enemies"]) == len(host_act1["enemies"])
+        assert client_act1["enemies"] == host_act1["enemies"]
+
+        assert host_act1["interactables"]
+        assert client_act1["interactables"] == host_act1["interactables"]
+        host_respites = [p for p in host_act1["interactables"] if p[0] == "Respite"]
+        client_respites = [p for p in client_act1["interactables"] if p[0] == "Respite"]
+        assert host_respites
+        assert client_respites == host_respites
+
+        key_prop_classes = {"Respite", "Wellspring", "LoreFragment", "DestructibleProp"}
+        host_key_props = [p for p in host_act1["interactables"] if p[0] in key_prop_classes]
+        client_key_props = [p for p in client_act1["interactables"] if p[0] in key_prop_classes]
+        assert host_key_props
+        assert client_key_props == host_key_props
+
+        # Continued bidirectional 20 Hz UDP position updates inside Act 1
+        exp_host_x, exp_host_y = host_data["expected_host_pos"]
+        exp_client_x, exp_client_y = host_data["expected_client_pos"]
+        assert host_data["act1_remote_peer"]["identity"] == "Act1Guest"
+        assert host_data["act1_remote_peer"]["in_sanctuary"] is False
+        assert host_data["act1_remote_peer"]["x"] == pytest.approx(exp_client_x, abs=2.0)
+        assert host_data["act1_remote_peer"]["y"] == pytest.approx(exp_client_y, abs=2.0)
+
+        assert client_data["act1_remote_peer"]["identity"] == "Act1Host"
+        assert client_data["act1_remote_peer"]["in_sanctuary"] is False
+        assert client_data["act1_remote_peer"]["x"] == pytest.approx(exp_host_x, abs=2.0)
+        assert client_data["act1_remote_peer"]["y"] == pytest.approx(exp_host_y, abs=2.0)
+    finally:
+        for proc in (client_proc, host_proc):
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                if proc.stdout is not None:
+                    proc.stdout.close()
