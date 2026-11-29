@@ -37,3 +37,11 @@ We enforce strict style guidelines via `pylint`.
 
 ## 6. Regression Testing
 Whenever a bug is fixed, a corresponding test case must be added to the suite to prevent it from re-emerging. See `tests/repro_warp_failure.py` for an example of a targeted regression test.
+
+# To test local two-process co-op manually in two terminals
+
+```
+python3 main.py --lan-port 55600 --udp-port 55610 --auto-host
+python3 main.py --lan-port 55600 --udp-port 55611 --auto-join 127.0.0.1
+```
+
