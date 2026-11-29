@@ -6969,6 +6969,14 @@ class Renderer:
         else:
             local_in_sanctuary = getattr(getattr(state, "world", None), "name", "") == "sanctuary"
 
+        local_world_kind = "sanctuary" if local_in_sanctuary else "run"
+        local_biome = (
+            state._resolve_active_biome_key()
+            if (not local_in_sanctuary and hasattr(state, "_resolve_active_biome_key"))
+            else None
+        )
+        local_act = 0 if local_in_sanctuary else int(getattr(state, "current_act", 0) or 0)
+
         sw, sh = self.screen.get_width(), self.screen.get_height()
         pw, ph = constants.PLAYER_WIDTH, constants.PLAYER_HEIGHT
         net_mode = getattr(net, "network_mode", "OFFLINE") if net is not None else "OFFLINE"
@@ -6980,6 +6988,20 @@ class Renderer:
                 continue
             if "in_sanctuary" in data and bool(data["in_sanctuary"]) != local_in_sanctuary:
                 continue
+            if "world_kind" in data and data["world_kind"] is not None:
+                if str(data["world_kind"]) != local_world_kind:
+                    continue
+            if not local_in_sanctuary:
+                if (
+                    "active_biome" in data
+                    and data["active_biome"] is not None
+                    and local_biome is not None
+                    and str(data["active_biome"]) != str(local_biome)
+                ):
+                    continue
+                if "current_act" in data and data["current_act"] is not None:
+                    if int(data["current_act"]) != local_act:
+                        continue
             world_x = float(data.get("render_x", data["x"]))
             world_y = float(data.get("render_y", data["y"]))
             visible_peers.append((world_y, world_x, peer_key, data))

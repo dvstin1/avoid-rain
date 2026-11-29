@@ -604,10 +604,21 @@ class GameState:
             return False
         self.in_sanctuary = False
         self.waiting_for_host_run = False
+        self.chronicle_dialog = None
+        self.binder_dialog = None
+        self.active_dialogue = None
+        self.active_respite = None
+        self.respite_rested_during_menu = False
+        if hasattr(self, "warp_controller") and self.warp_controller:
+            if hasattr(self.warp_controller, "cancel"):
+                self.warp_controller.cancel(player=self.player)
+            else:
+                self.warp_controller.stage = "IDLE"
         if self.player and getattr(self.world, "player_start", None):
             self.player.x = float(self.world.player_start[0])
             self.player.y = float(self.world.player_start[1])
             self.player.is_exposed = False
+            self.player.alpha = 255
         if hasattr(self, "weather_manager"):
             self.weather_manager.reset(boss_coords_list=getattr(self.world, "boss_coords_list", None))
         if hasattr(self, "camera") and getattr(self.world, "grid", None):
@@ -616,6 +627,26 @@ class GameState:
             if self.player:
                 self.camera.instant_center(self.player.get_center())
         return True
+
+    def can_party_rest(self) -> tuple[bool, str]:
+        """Return (True, '') when solo or every active non-Sanctuary runner is in the Respite menu."""
+        from constants import RESPITE_WAIT_FOR_PARTY_MSG
+
+        net = getattr(self, "network_manager", None)
+        if net is None or getattr(net, "network_mode", "OFFLINE") == "OFFLINE":
+            return True, ""
+        local_in_sanctuary = bool(getattr(self, "in_sanctuary", False))
+        if not local_in_sanctuary and getattr(self, "active_respite", None) is None:
+            return False, RESPITE_WAIT_FOR_PARTY_MSG
+        remote_players = getattr(net, "remote_players", None) or {}
+        for p_data in remote_players.values():
+            if not isinstance(p_data, dict):
+                continue
+            if bool(p_data.get("in_sanctuary", False)):
+                continue
+            if not bool(p_data.get("in_respite_menu", False)):
+                return False, RESPITE_WAIT_FOR_PARTY_MSG
+        return True, ""
 
     def _warp_local_to_sanctuary(self) -> None:
         """Warp the local player instance back into Sanctuary and run purification while keeping LAN active."""
@@ -661,6 +692,10 @@ class GameState:
             else None
         )
         local_weapon_key = select_weapon_sprite_key(active_weapon)
+        local_world_kind = "sanctuary" if self.in_sanctuary else "run"
+        local_active_biome = None if self.in_sanctuary else self._resolve_active_biome_key()
+        local_current_act = 0 if self.in_sanctuary else int(getattr(self, "current_act", 0) or 0)
+        local_in_respite_menu = bool(getattr(self, "active_respite", None) is not None)
         state = {
             "x": round(self.player.x, 1),
             "y": round(self.player.y, 1),
@@ -672,6 +707,10 @@ class GameState:
             "hit_seq": self.local_hit_seq,
             "dash_seq": self.local_dash_seq,
             "in_sanctuary": bool(self.in_sanctuary),
+            "world_kind": local_world_kind,
+            "active_biome": local_active_biome,
+            "current_act": local_current_act,
+            "in_respite_menu": local_in_respite_menu,
         }
         
         # Phase 4: Host Authority Sync
@@ -736,28 +775,39 @@ class GameState:
                     "hit_seq": self.local_hit_seq,
                     "dash_seq": self.local_dash_seq,
                     "in_sanctuary": bool(self.in_sanctuary),
+                    "world_kind": local_world_kind,
+                    "active_biome": local_active_biome,
+                    "current_act": local_current_act,
+                    "in_respite_menu": local_in_respite_menu,
                 }
             ]
             for peer_key, p in self.network_manager.remote_players.items():
                 p_facing = _parse_facing_vector(p.get("facing")) or DEFAULT_REMOTE_FACING
-                state["session_players"].append(
-                    {
-                        "peer_id": p.get("peer_id", peer_key),
-                        "identity": p["identity"],
-                        "addr": p.get("addr", ""),
-                        "is_host": bool(p.get("is_host", False)),
-                        "hp": p["hp"],
-                        "x": p["x"],
-                        "y": p["y"],
-                        "facing": [round(p_facing[0], 3), round(p_facing[1], 3)],
-                        "state": normalize_remote_player_state(p.get("state", "IDLE")),
-                        "weapon_key": p.get("weapon_key") or DEFAULT_PLAYER_WEAPON_KEY,
-                        "swing_seq": p.get("swing_seq", 0),
-                        "hit_seq": p.get("hit_seq", 0),
-                        "dash_seq": p.get("dash_seq", 0),
-                        "in_sanctuary": bool(p.get("in_sanctuary", False)),
-                    }
-                )
+                p_in_sanctuary = bool(p.get("in_sanctuary", False))
+                session_entry = {
+                    "peer_id": p.get("peer_id", peer_key),
+                    "identity": p["identity"],
+                    "addr": p.get("addr", ""),
+                    "is_host": bool(p.get("is_host", False)),
+                    "hp": p["hp"],
+                    "x": p["x"],
+                    "y": p["y"],
+                    "facing": [round(p_facing[0], 3), round(p_facing[1], 3)],
+                    "state": normalize_remote_player_state(p.get("state", "IDLE")),
+                    "weapon_key": p.get("weapon_key") or DEFAULT_PLAYER_WEAPON_KEY,
+                    "swing_seq": p.get("swing_seq", 0),
+                    "hit_seq": p.get("hit_seq", 0),
+                    "dash_seq": p.get("dash_seq", 0),
+                    "in_sanctuary": p_in_sanctuary,
+                    "in_respite_menu": bool(p.get("in_respite_menu", False)),
+                }
+                if "world_kind" in p:
+                    session_entry["world_kind"] = p["world_kind"]
+                if "active_biome" in p:
+                    session_entry["active_biome"] = p["active_biome"]
+                if "current_act" in p:
+                    session_entry["current_act"] = p["current_act"]
+                state["session_players"].append(session_entry)
             
         return state
 
@@ -942,7 +992,7 @@ class GameState:
                 prev_facing = current.get("facing")
                 prev_state = current.get("state", "IDLE")
                 prev_weapon_key = current.get("weapon_key", DEFAULT_PLAYER_WEAPON_KEY)
-                self.network_manager.remote_players[peer_key] = {
+                peer_entry = {
                     "peer_id": peer_key,
                     "identity": identity,
                     "addr": addr_ip,
@@ -957,8 +1007,15 @@ class GameState:
                     "hit_seq": hit_seq,
                     "dash_seq": dash_seq,
                     "in_sanctuary": peer_in_sanctuary,
+                    "in_respite_menu": bool(data.get("in_respite_menu", current.get("in_respite_menu", False))),
                     "time": time.time(),
                 }
+                for meta_key in ("world_kind", "active_biome", "current_act"):
+                    if meta_key in data:
+                        peer_entry[meta_key] = data[meta_key]
+                    elif meta_key in current:
+                        peer_entry[meta_key] = current[meta_key]
+                self.network_manager.remote_players[peer_key] = peer_entry
                 self._record_remote_snapshot(
                     peer_key,
                     rx,
@@ -995,7 +1052,7 @@ class GameState:
                 prev_facing = current.get("facing")
                 prev_state = current.get("state", "IDLE")
                 prev_weapon_key = current.get("weapon_key", DEFAULT_PLAYER_WEAPON_KEY)
-                self.network_manager.remote_players[peer_key] = {
+                peer_entry = {
                     "peer_id": peer_key,
                     "identity": identity,
                     "addr": addr_ip,
@@ -1010,8 +1067,15 @@ class GameState:
                     "hit_seq": hit_seq,
                     "dash_seq": dash_seq,
                     "in_sanctuary": peer_in_sanctuary,
+                    "in_respite_menu": bool(data.get("in_respite_menu", current.get("in_respite_menu", False))),
                     "time": time.time(),
                 }
+                for meta_key in ("world_kind", "active_biome", "current_act"):
+                    if meta_key in data:
+                        peer_entry[meta_key] = data[meta_key]
+                    elif meta_key in current:
+                        peer_entry[meta_key] = current[meta_key]
+                self.network_manager.remote_players[peer_key] = peer_entry
                 self._record_remote_snapshot(
                     peer_key,
                     rx,
@@ -1105,7 +1169,7 @@ class GameState:
                     raw_p_state = p_info.get("state")
                     raw_p_weapon = p_info.get("weapon_key")
                     p_in_sanctuary = bool(p_info.get("in_sanctuary", False))
-                    self.network_manager.remote_players[p_key] = {
+                    session_peer_entry = {
                         "peer_id": p_key,
                         "identity": p_identity,
                         "addr": p_addr,
@@ -1132,8 +1196,17 @@ class GameState:
                         "hit_seq": hit_seq,
                         "dash_seq": dash_seq,
                         "in_sanctuary": p_in_sanctuary,
+                        "in_respite_menu": bool(
+                            p_info.get("in_respite_menu", current_p.get("in_respite_menu", False))
+                        ),
                         "time": time.time(),
                     }
+                    for meta_key in ("world_kind", "active_biome", "current_act"):
+                        if meta_key in p_info:
+                            session_peer_entry[meta_key] = p_info[meta_key]
+                        elif meta_key in current_p:
+                            session_peer_entry[meta_key] = current_p[meta_key]
+                    self.network_manager.remote_players[p_key] = session_peer_entry
                     self._record_remote_snapshot(
                         p_key,
                         rx,
@@ -1571,6 +1644,8 @@ class GameState:
                             anchor = respites[0]
 
                     if action_type == "REST":
+                        if not self.can_party_rest()[0]:
+                            continue
                         p_data["hp"] = m_hp
                         if anchor:
                             anchor.execute_rest(self)
@@ -2862,6 +2937,10 @@ class GameState:
                 return
 
             if actions.get("respite_rest"):
+                can_rest, wait_msg = self.can_party_rest()
+                if not can_rest:
+                    self.trigger_bloom(wait_msg, priority=2)
+                    return
                 active_respite.execute_rest(self, audio_manager=audio_manager)
                 return
 
@@ -2882,7 +2961,11 @@ class GameState:
             if attack_pressed and not self.input_ratchet_latched:
                 self.input_ratchet_latched = True
                 if self.respite_selection_idx == 0:
-                    active_respite.execute_rest(self, audio_manager=audio_manager)
+                    can_rest, wait_msg = self.can_party_rest()
+                    if not can_rest:
+                        self.trigger_bloom(wait_msg, priority=2)
+                    else:
+                        active_respite.execute_rest(self, audio_manager=audio_manager)
                 elif 1 <= self.respite_selection_idx <= 2 and self.player.has_rested_this_session:
                     info = self.get_staged_respite_info()
                     pages = self.stats.data["lifetime_stats"].get("pages_collected", 0) if self.stats else 0
@@ -3610,7 +3693,13 @@ class GameState:
         if hasattr(self, "respite_pulses") and self.respite_pulses is not None:
             self.respite_pulses.clear()
         target_name = getattr(target, 'target_name', target if isinstance(target, str) else None)
-        is_client = hasattr(self, 'network_manager') and self.network_manager.network_mode == "CLIENT"
+        net_mgr = getattr(self, 'network_manager', None)
+        is_client = bool(net_mgr is not None and getattr(net_mgr, 'network_mode', 'OFFLINE') == "CLIENT")
+        if is_client and target_name == "macro_world":
+            from constants import CHRONICLE_HOST_ONLY_MSG
+            self.active_dialogue = CHRONICLE_HOST_ONLY_MSG
+            self.trigger_bloom(CHRONICLE_HOST_ONLY_MSG, priority=2)
+            return False
         if not confirmed and not is_client and target_name == "macro_world":
             portal_obj = target if hasattr(target, 'target_name') else None
             if getattr(self, "debug_text_enabled", False):

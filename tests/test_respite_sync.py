@@ -45,26 +45,38 @@ def test_client_respite_rest_sync():
     
     # Set identical world for both
     host_state.world.name = "outside"
-    client_state.world.name = "outside" 
-    
+    host_state.in_sanctuary = False
+    client_state.world.name = "outside"
+    client_state.in_sanctuary = False
+
     client_state.player.hp = 10.0
     client_state.player.flask_charges = 0
-    
+
     client_peer_id = client_state.network_manager.peer_id
     host_state.network_manager.remote_players[client_peer_id] = {
-        "peer_id": client_peer_id, "identity": "Client", "x": 0, "y": 0, "hp": 10.0, "flask_charges": 0
+        "peer_id": client_peer_id,
+        "identity": "Client",
+        "x": 0,
+        "y": 0,
+        "hp": 10.0,
+        "flask_charges": 0,
+        "in_sanctuary": False,
+        "in_respite_menu": True,
     }
-    
+
     # Kill some enemies on Host
     from engine.enemy import SlugEnemy
     enemy = SlugEnemy(100, 100)
     host_state.enemies = [enemy]
     host_state.enemies[0].hp = 0 # Dead
-    
+
     # Ensure there's a Respite anchor in the Host's world for the handler to find
     respite = Respite((0,0), (40,40))
     host_state.world.interactables.append(respite)
-    
+    # Co-op Respite consensus: both active runners have the Respite menu open
+    host_state.active_respite = respite
+    client_state.active_respite = respite
+
     # 3. Client Rests at Respite
     respite.execute_rest(client_state)
     

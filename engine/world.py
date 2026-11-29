@@ -113,20 +113,18 @@ class WarpPortal(GameObject):
                 cd_mult = 1.0
                 emp_override = None
 
-            # Phase 3 Intercept: If Client entering macro-world, fetch host map
-            is_client = (game_state.network_manager.network_mode == "CLIENT")
+            # Phase 3 Intercept: If Client entering macro-world, fetch host map (never split-brain locally)
+            net_mgr = getattr(game_state, "network_manager", None)
+            is_client = bool(net_mgr is not None and getattr(net_mgr, "network_mode", "OFFLINE") == "CLIENT")
             if is_client and self.target_name in ("macro_world", "outside"):
                 if not game_state.fetch_host_map():
-                    print("[NETWORK] Map fetch failed. Falling back to local generation.")
-                    game_state.world = create_world(
-                        self.target_name,
-                        defeated_ids=game_state.defeated_miniboss_ids,
-                        hp_multiplier=hp_mult,
-                        damage_multiplier=dmg_mult,
-                        empowered=emp_override,
-                        speed_multiplier=spd_mult,
-                        cooldown_multiplier=cd_mult,
-                    )
+                    from constants import CHRONICLE_HOST_ONLY_MSG
+                    print("[NETWORK] Client map fetch unavailable; staying in Sanctuary awaiting Host warp.")
+                    if hasattr(game_state, "trigger_bloom"):
+                        game_state.trigger_bloom(CHRONICLE_HOST_ONLY_MSG, priority=2)
+                    if getattr(game_state, "in_sanctuary", False):
+                        game_state.active_dialogue = CHRONICLE_HOST_ONLY_MSG
+                    return
             else:
                 game_state.world = create_world(
                     self.target_name,

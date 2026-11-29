@@ -99,6 +99,7 @@ def test_respite_rest_spawns_pulse_offline_client_and_lan_host():
 
         # 3. Host receiving remote RESPITE_ACTION('REST') triggers pulse at nearest Respite to the guest
         state.network_manager.network_mode = "HOST"
+        state.active_respite = respite_b
         state.network_manager.remote_players["guest_peer"] = {
             "peer_id": "guest_peer",
             "identity": "GuestScholar",
@@ -106,6 +107,7 @@ def test_respite_rest_spawns_pulse_offline_client_and_lan_host():
             "y": 395.0,
             "hp": 50.0,
             "in_sanctuary": False,
+            "in_respite_menu": True,
         }
         state.handle_remote_respite("guest_peer", "REST", -1, {"max_hp": 100.0})
         state.drain_network_events()

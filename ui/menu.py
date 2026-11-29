@@ -76,16 +76,29 @@ def draw_respite_menu(screen, font, state):
     sel_idx = getattr(state, 'respite_selection_idx', 0)
 
     # REST Option (Index 0)
+    can_rest, wait_msg = state.can_party_rest() if hasattr(state, "can_party_rest") else (True, "")
     rest_focused = sel_idx == 0
-    rest_color = constants.COLOR_WHITE if not player.has_rested_this_session else constants.COLOR_GREY
-    if rest_focused:
+    if not can_rest and not player.has_rested_this_session:
+        rest_color = constants.COLOR_GREY
+    elif rest_focused:
         rest_color = constants.COLOR_SELECTION
+    elif player.has_rested_this_session:
+        rest_color = constants.COLOR_GREY
+    else:
+        rest_color = constants.COLOR_WHITE
 
     rest_text = f"{'> ' if rest_focused else '  '}[R] REST: Restore HP & Refill Flasks"
     if player.has_rested_this_session:
         rest_text += " (Already Rested)"
 
-    screen.blit(font.render(rest_text, True, rest_color), (x + 24, y + y_off))
+    rest_surf = font.render(rest_text, True, rest_color)
+    screen.blit(rest_surf, (x + 24, y + y_off))
+    if not can_rest and not player.has_rested_this_session:
+        hint_surf = font.render(f"[ {wait_msg} ]", True, constants.COLOR_GREY)
+        if 24 + rest_surf.get_width() + 10 + hint_surf.get_width() <= w - 16:
+            screen.blit(hint_surf, (x + 24 + rest_surf.get_width() + 10, y + y_off))
+        else:
+            screen.blit(hint_surf, (x + 24, y + y_off + 20))
     y_off += spacing + 6
 
     if player.has_rested_this_session:

@@ -102,6 +102,20 @@ class InkWarpController:
         """Check if enemy updates and hazards should pause."""
         return self.stage in (WARP_STAGE_DEPARTURE, WARP_STAGE_THE_VEIL)
 
+    def cancel(self, player: Any = None) -> None:
+        """Abort any active warp transition cleanly and restore idle state."""
+        self.stage = WARP_STAGE_IDLE
+        self.stage_timer = 0.0
+        self.target = None
+        self.callback = None
+        self.veil_alpha = 0
+        self.transfer_executed = False
+        self.full_heal_on_transfer = False
+        self.fog_puffs.clear()
+        self.glyph_particles.clear()
+        if player is not None:
+            player.alpha = 255
+
     def start_warp(
         self,
         player: Any,
