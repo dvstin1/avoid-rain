@@ -4168,10 +4168,9 @@ class Renderer:
         self.draw_boss_summon_rituals(state, ox, oy, layer="squares")
         self.draw_boss_projectiles(state, ox, oy)
 
-        # World-Actor Pass: Marginalia Overlays, Remote Scholars, & Local Player
+        # World-Actor Pass: Marginalia Overlays, Depth-Sorted Remote Scholars & Local Player
         self.draw_marginalia_world_overlays(state, ox, oy)
-        self.draw_remote_players(state, ox, oy)
-        self.draw_actor_ghost(state.player, ox, oy, state)
+        self.draw_remote_players(state, ox, oy, include_local=True)
 
         if state.player.state == PlayerStateEnum.ATTACKING:
             self.draw_player_weapon_attack(state.player, ox, oy)
@@ -6957,11 +6956,14 @@ class Renderer:
             px, py = cx + math.cos(angle) * L, cy + math.sin(angle) * L
             self._draw_tapered_blade((hx, hy), (px, py), 7.0)
 
-    def draw_remote_players(self, state, ox, oy):
-        """Render networked peers in world space using the full directional Scholar rig and equipped weapon."""
+    def draw_remote_players(self, state, ox, oy, include_local=False):
+        """Render networked peers (and optionally the local Scholar, Y-sorted by foot Y) in world space."""
         net = getattr(state, "network_manager", None)
         remote_data = getattr(net, "remote_players", None) or {}
+        local_player = getattr(state, "player", None) if include_local else None
         if not remote_data:
+            if local_player is not None:
+                self.draw_actor_ghost(local_player, ox, oy, state)
             return 0
 
         if hasattr(state, "in_sanctuary"):
@@ -6982,7 +6984,7 @@ class Renderer:
         net_mode = getattr(net, "network_mode", "OFFLINE") if net is not None else "OFFLINE"
         server_addr = getattr(net, "server_address", None) if net is not None else None
 
-        visible_peers = []
+        draw_entries = []
         for peer_key, data in remote_data.items():
             if not isinstance(data, dict) or "x" not in data or "y" not in data:
                 continue
@@ -7004,13 +7006,25 @@ class Renderer:
                         continue
             world_x = float(data.get("render_x", data["x"]))
             world_y = float(data.get("render_y", data["y"]))
-            visible_peers.append((world_y, world_x, peer_key, data))
+            foot_y = world_y + float(ph)
+            draw_entries.append((foot_y, 0, str(peer_key), "remote", world_x, world_y, peer_key, data))
 
-        visible_peers.sort(key=lambda item: item[0])
+        if local_player is not None:
+            local_foot_y = float(local_player.y) + float(getattr(local_player, "height", ph))
+            draw_entries.append(
+                (local_foot_y, 1, "", "local", float(local_player.x), float(local_player.y), None, None)
+            )
+
+        draw_entries.sort(key=lambda item: (item[0], item[1], item[2]))
         rendered = 0
         now_t = time.time()
+        pending_nameplates = []
 
-        for world_y, world_x, peer_key, data in visible_peers:
+        for _foot_y, _prio, _sort_k, kind, world_x, world_y, peer_key, data in draw_entries:
+            if kind == "local":
+                self.draw_actor_ghost(local_player, ox, oy, state)
+                continue
+
             rx = world_x - ox
             ry = world_y - oy
             draw_rect = pygame.Rect(int(round(rx)), int(round(ry)), pw, ph)
@@ -7051,21 +7065,33 @@ class Renderer:
             )
 
             name = str(data.get("identity") or "Stranger")
+            pending_nameplates.append((draw_rect, name, trim_color))
+            rendered += 1
+
+        placed_nameplates = []
+        for draw_rect, name, trim_color in pending_nameplates:
             id_surf = self.small_font.render(name, True, constants.COLOR_WHITE)
             shadow_surf = self.small_font.render(name, True, constants.COLOR_BLACK)
-            name_x = int(draw_rect.centerx - id_surf.get_width() // 2)
+            plate_w = id_surf.get_width()
+            plate_h = id_surf.get_height()
+            name_x = int(draw_rect.centerx - plate_w // 2)
             name_y = int(draw_rect.y - constants.NET_REMOTE_NAMEPLATE_OFFSET_Y)
-            self.screen.blit(shadow_surf, (name_x + 1, name_y + 1))
-            self.screen.blit(id_surf, (name_x, name_y))
-            underline_y = name_y + id_surf.get_height()
+            plate_rect = pygame.Rect(name_x, name_y, plate_w, plate_h + 2)
+            step_y = plate_h + constants.NET_REMOTE_NAMEPLATE_STACK_GAP
+            while any(plate_rect.colliderect(prev_rect) for prev_rect in placed_nameplates):
+                plate_rect.y -= step_y
+            placed_nameplates.append(plate_rect)
+
+            self.screen.blit(shadow_surf, (plate_rect.x + 1, plate_rect.y + 1))
+            self.screen.blit(id_surf, (plate_rect.x, plate_rect.y))
+            underline_y = plate_rect.y + plate_h
             pygame.draw.line(
                 self.screen,
                 trim_color,
-                (name_x, underline_y),
-                (name_x + id_surf.get_width(), underline_y),
+                (plate_rect.x, underline_y),
+                (plate_rect.x + plate_w, underline_y),
                 1,
             )
-            rendered += 1
 
         return rendered
 

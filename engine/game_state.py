@@ -14,14 +14,15 @@ import threading
 import time
 
 from constants import (
-    PLAYER_MAX_HP, PLAYER_SPEED, FLASK_MAX_CHARGES,
+    PLAYER_MAX_HP, PLAYER_SPEED, PLAYER_WIDTH, PLAYER_HEIGHT, FLASK_MAX_CHARGES,
     SCREEN_WIDTH, SCREEN_HEIGHT,
-    TILE_SIZE, CAMERA_LERP_SPEED,
+    TILE_SIZE, CAMERA_LERP_SPEED, MAX_ACTS,
     INPUT_MODE_KEYBOARD, BOSS_COMBAT_TRACKS,
     NET_SNAPSHOT_INTERP_DELAY, NET_SNAPSHOT_BUFFER_SIZE,
     NET_DEAD_RECKONING_MAX_EXTRAPOLATION, NET_DEAD_RECKONING_MAX_SEGMENT_DT,
     NET_DEAD_RECKONING_MAX_SPEED, NET_TELEPORT_SNAP_DISTANCE,
     NET_REMOTE_WALK_SPEED_THRESHOLD, NET_REMOTE_ATTACK_VISUAL_DURATION,
+    NET_ACT_CATCHUP_FETCH_COOLDOWN, COOP_SPAWN_OFFSETS,
     DEFAULT_PLAYER_WEAPON_KEY, DEFAULT_REMOTE_FACING,
     normalize_remote_player_state, select_weapon_sprite_key,
 )
@@ -339,6 +340,7 @@ class GameState:
         if not hasattr(self, "act2_world_data"):
             self.act2_world_data = None
         self.act_warp_target = None
+        self._last_act_catchup_fetch_time: Optional[float] = None
         self.night_boss_spawned: bool = False
         if not hasattr(self, "empowered_act"):
             self.empowered_act = False
@@ -600,6 +602,70 @@ class GameState:
             return None
         return _probe_and_connect()
 
+    def _resolve_coop_spawn_position(self, base_x: float, base_y: float) -> tuple[float, float]:
+        """Compute deterministic, wall-safe co-op spawn coordinates around (base_x, base_y)."""
+        bx = float(base_x)
+        by = float(base_y)
+        net = getattr(self, "network_manager", None)
+        mode = getattr(net, "network_mode", "OFFLINE") if net is not None else "OFFLINE"
+        if net is None or mode == "OFFLINE":
+            return (bx, by)
+
+        if mode == "HOST":
+            slot = 0
+        else:
+            host_peer_ids = set()
+            for attr_name in ("host_peer_id", "server_peer_id"):
+                val = getattr(net, attr_name, None)
+                if val:
+                    host_peer_ids.add(str(val))
+            server_addr = getattr(net, "server_address", None)
+            local_peer_id = str(getattr(net, "peer_id", "") or getattr(net, "identity", "") or "local")
+            remote_players = getattr(net, "remote_players", None) or {}
+            non_host_ids = {local_peer_id}
+            for r_key, p_data in remote_players.items():
+                if not isinstance(p_data, dict):
+                    continue
+                pid = str(p_data.get("peer_id") or r_key or "")
+                if not pid:
+                    continue
+                is_host_entry = bool(
+                    p_data.get("is_host")
+                    or pid in host_peer_ids
+                    or (server_addr is not None and (p_data.get("addr") == server_addr or r_key == server_addr))
+                )
+                if is_host_entry:
+                    host_peer_ids.add(pid)
+                    continue
+                non_host_ids.add(pid)
+            for hid in host_peer_ids:
+                if hid != local_peer_id:
+                    non_host_ids.discard(hid)
+            sorted_non_host_peer_ids = sorted(non_host_ids)
+            slot = 1 + sorted_non_host_peer_ids.index(local_peer_id)
+
+        dx, dy = COOP_SPAWN_OFFSETS[slot % len(COOP_SPAWN_OFFSETS)]
+        if dx == 0 and dy == 0:
+            return (bx, by)
+
+        nx = bx + float(dx)
+        ny = by + float(dy)
+        pw = float(getattr(self.player, "width", PLAYER_WIDTH)) if self.player else float(PLAYER_WIDTH)
+        ph = float(getattr(self.player, "height", PLAYER_HEIGHT)) if self.player else float(PLAYER_HEIGHT)
+        world = getattr(self, "world", None)
+        if world is not None:
+            grid = getattr(world, "grid", None)
+            if grid and grid[0]:
+                max_x = len(grid[0]) * TILE_SIZE - pw
+                max_y = len(grid) * TILE_SIZE - ph
+                if nx < 0.0 or ny < 0.0 or nx > max_x or ny > max_y:
+                    return (bx, by)
+            if hasattr(world, "get_nearby_walls"):
+                candidate_rect = (nx, ny, pw, ph)
+                if any(check_aabb_collision(candidate_rect, wall) for wall in world.get_nearby_walls(candidate_rect)):
+                    return (bx, by)
+        return (nx, ny)
+
     def join_host_active_run(self) -> bool:
         """Fetch the Host's active run map and warp the Sanctuary Client into the run alongside the Host."""
         if self.network_manager.network_mode != "CLIENT":
@@ -622,8 +688,12 @@ class GameState:
             else:
                 self.warp_controller.stage = "IDLE"
         if self.player and getattr(self.world, "player_start", None):
-            self.player.x = float(self.world.player_start[0])
-            self.player.y = float(self.world.player_start[1])
+            sx, sy = self._resolve_coop_spawn_position(
+                float(self.world.player_start[0]),
+                float(self.world.player_start[1]),
+            )
+            self.player.x = sx
+            self.player.y = sy
             self.player.is_exposed = False
             self.player.alpha = 255
         if hasattr(self, "weather_manager"):
@@ -724,8 +794,12 @@ class GameState:
         self.in_sanctuary = True
         self.waiting_for_host_run = False
         if self.player and getattr(self.world, "player_start", None):
-            self.player.x = float(self.world.player_start[0])
-            self.player.y = float(self.world.player_start[1])
+            sx, sy = self._resolve_coop_spawn_position(
+                float(self.world.player_start[0]),
+                float(self.world.player_start[1]),
+            )
+            self.player.x = sx
+            self.player.y = sy
         if hasattr(self, "camera") and getattr(self.world, "grid", None):
             self.camera.world_w = len(self.world.grid[0]) * TILE_SIZE
             self.camera.world_h = len(self.world.grid) * TILE_SIZE
@@ -1329,27 +1403,58 @@ class GameState:
             if "marginalia_event" in data and hasattr(self, "marginalia_engine"):
                 self.marginalia_engine.apply_network_dict(self, data.get("marginalia_event"))
             remote_warp = data.get("act_warp_target")
-            if (
-                isinstance(remote_warp, str)
-                and remote_warp.startswith("act")
-                and remote_warp[3:].isdigit()
-            ):
-                target_act = int(remote_warp[3:])
-                has_target_world = (
-                    target_act in getattr(self, "act_worlds", {})
-                    or (target_act == 2 and self.act2_world_data is not None)
-                )
-                if self.current_act < target_act and has_target_world:
-                    if not (hasattr(self, 'warp_controller') and self.warp_controller.is_active()):
+            warp_active = bool(hasattr(self, "warp_controller") and self.warp_controller.is_active())
+            target_act = None
+            if not self.in_sanctuary:
+                if (
+                    isinstance(remote_warp, str)
+                    and remote_warp.startswith("act")
+                    and remote_warp[3:].isdigit()
+                ):
+                    target_act = int(remote_warp[3:])
+
+                remote_act_raw = data.get("current_act")
+                if remote_act_raw is not None:
+                    try:
+                        remote_act = int(remote_act_raw)
+                    except (TypeError, ValueError):
+                        remote_act = self.current_act
+                    if 2 <= remote_act <= MAX_ACTS and remote_act > self.current_act:
+                        target_act = max(target_act or 0, remote_act)
+
+            if target_act is not None and 2 <= target_act <= MAX_ACTS and target_act > self.current_act:
+                if not warp_active:
+                    act_worlds = getattr(self, "act_worlds", {}) or {}
+                    has_target_world = bool(
+                        act_worlds.get(target_act)
+                        or (target_act == 2 and self.act2_world_data)
+                    )
+                    if not has_target_world:
+                        now_fetch = time.time()
+                        last_fetch = getattr(self, "_last_act_catchup_fetch_time", None)
+                        if last_fetch is None or (now_fetch - float(last_fetch)) >= NET_ACT_CATCHUP_FETCH_COOLDOWN:
+                            self._last_act_catchup_fetch_time = now_fetch
+                            self.fetch_host_map()
+                            act_worlds = getattr(self, "act_worlds", {}) or {}
+                            has_target_world = bool(
+                                act_worlds.get(target_act)
+                                or (target_act == 2 and self.act2_world_data)
+                            )
+                    if has_target_world and not (
+                        hasattr(self, "warp_controller") and self.warp_controller.is_active()
+                    ):
                         self.start_warp(
-                            remote_warp,
+                            f"act{target_act}",
                             callback=lambda gs, a=target_act: gs.transition_to_act(a),
                             confirmed=True,
                             full_heal=True,
                         )
-            elif remote_warp == "night_boss_arena" and getattr(self.world, 'name', '') != "night_boss_arena":
-                if not (hasattr(self, 'warp_controller') and self.warp_controller.is_active()):
-                    self.start_warp("night_boss_arena", confirmed=True, full_heal=True)
+            elif (
+                remote_warp == "night_boss_arena"
+                and getattr(self.world, "name", "") != "night_boss_arena"
+                and not warp_active
+            ):
+                self.start_warp("night_boss_arena", confirmed=True, full_heal=True)
 
 
     def _apply_remote_boss_rewards(self, boss_rewards) -> None:
@@ -3649,7 +3754,11 @@ class GameState:
         self.enemies = self.world.enemies
 
         if self.player:
-            self.player.x, self.player.y = self.world.player_start
+            sx, sy = self._resolve_coop_spawn_position(
+                float(self.world.player_start[0]),
+                float(self.world.player_start[1]),
+            )
+            self.player.x, self.player.y = sx, sy
             self.player.vx = 0
             self.player.vy = 0
             self.player.is_exposed = False
@@ -3783,6 +3892,13 @@ class GameState:
         self.act_warp_target = None
         self.night_boss_spawned = False
         self.last_zone_id = None
+        self.active_choice = None
+        self.active_dialogue = None
+        self.active_respite = None
+        self.respite_rested_during_menu = False
+        self.respite_ready = False
+        self.chronicle_dialog = None
+        self.binder_dialog = None
         if (
             hasattr(self, "warp_controller")
             and self.warp_controller
@@ -4817,7 +4933,11 @@ class GameState:
         self.world = create_world("sanctuary", defeated_ids=self.defeated_miniboss_ids)
         
         # Reset local player fully
-        self.player.x, self.player.y = float(self.world.player_start[0]), float(self.world.player_start[1])
+        sx, sy = self._resolve_coop_spawn_position(
+            float(self.world.player_start[0]),
+            float(self.world.player_start[1]),
+        )
+        self.player.x, self.player.y = sx, sy
         self.player.hp = self.player.max_hp
         self.player.state = PlayerStateEnum.IDLE
         self.player.damage_mitigation = 0.0

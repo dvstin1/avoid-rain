@@ -807,3 +807,330 @@ def test_two_process_sanctuary_to_act1_warp_and_map_parity(tmp_path):
                         proc.wait(timeout=2.0)
                 if proc.stdout is not None:
                     proc.stdout.close()
+
+
+_ACT2_HOST_WORKER_CODE = r"""
+import json, os, sys, time
+import main as game_main
+from engine.game_state import GameState
+
+lan_port = int(sys.argv[1])
+udp_port = int(sys.argv[2])
+boss_flag_path = sys.argv[3]
+done_flag_path = sys.argv[4]
+snapshot_path = sys.argv[5]
+
+def _capture_world_snapshot(st):
+    enemies = sorted(
+        (
+            [type(e).__name__, str(getattr(e, "name", "")), round(float(e.x), 1), round(float(e.y), 1)]
+            for e in st.enemies
+        )
+    )
+    interactables = sorted(
+        (
+            [type(o).__name__, str(getattr(o, "name", "")), round(float(o.x), 1), round(float(o.y), 1)]
+            for o in st.world.interactables
+        )
+    )
+    return {
+        "current_act": int(st.current_act),
+        "in_sanctuary": bool(st.in_sanctuary),
+        "world_name": str(getattr(st.world, "name", "")),
+        "active_biome": str(st._resolve_active_biome_key()),
+        "grid_height": len(st.world.grid),
+        "grid_width": len(st.world.grid[0]) if st.world.grid else 0,
+        "grid": [list(row) for row in st.world.grid],
+        "boss_coords_list": list(getattr(st.world, "boss_coords_list", []) or []),
+        "enemies": enemies,
+        "interactables": interactables,
+        "active_choice_cleared": st.active_choice is None,
+    }
+
+args = game_main.parse_args(["--lan-port", str(lan_port), "--udp-port", str(udp_port), "--auto-host"])
+state = GameState(
+    auto_load=False,
+    offline_only=args.offline,
+    lan_port=args.lan_port,
+    local_udp_port=args.udp_port,
+)
+state.network_manager.identity = "Act2Host"
+try:
+    in_title = game_main.configure_auto_coop_session(args, state)
+    assert in_title is False
+    assert state.network_manager.network_mode == "HOST"
+    print("EVENT:" + json.dumps({"event": "HOST_READY", "tcp_port": state.network_manager.tcp_port}), flush=True)
+
+    # Wait for Client handshake in Sanctuary
+    deadline = time.time() + 15.0
+    while time.time() < deadline:
+        state.drain_network_events()
+        if len(state.network_manager.connected_peers) >= 1 and any(
+            p.get("identity") == "Act2Guest" for p in state.network_manager.remote_players.values()
+        ):
+            break
+        time.sleep(0.03)
+    assert len(state.network_manager.connected_peers) >= 1, "Client failed to connect to Host"
+
+    # Launch Chronicle Act 1 (windy_ridge) -> Act 2 (swamp_mire)
+    state.start_two_act_run("windy_ridge", "swamp_mire")
+    assert state.current_act == 1
+    assert state.in_sanctuary is False
+    print("EVENT:" + json.dumps({"event": "HOST_ACT1_LAUNCHED"}), flush=True)
+
+    # Wait for parent signal confirming Client is in Act 1
+    wait_deadline = time.time() + 25.0
+    while time.time() < wait_deadline and not os.path.exists(boss_flag_path):
+        state.drain_network_events()
+        time.sleep(0.03)
+    assert os.path.exists(boss_flag_path), "Host timed out waiting for Client Act 1 readiness"
+
+    # Simulate Act 1 Night Boss defeat -> 10s DILUTION countdown -> APPENDIX -> transition_to_act(2)
+    state.enemies = []
+    state.active_boss_summons = []
+    state.night_boss_spawned = True
+    last_boss_idx = max(0, len(state.weather_manager.boss_coords_list) - 1)
+    state.weather_manager.current_boss_idx = last_boss_idx
+    state.weather_manager.bleed_state = "BOSS_PHASE"
+    state.update(0.1, {"move": (0, 0)})
+    assert state.weather_manager.bleed_state == "DILUTION", f"Expected DILUTION, got {state.weather_manager.bleed_state}"
+    saw_dilution = True
+    saw_appendix = False
+
+    warp_deadline = time.time() + 25.0
+    while time.time() < warp_deadline and state.current_act < 2:
+        step_dt = 0.5 if state.weather_manager.bleed_state == "DILUTION" else 0.1
+        state.update(step_dt, {"move": (0, 0)})
+        if state.weather_manager.bleed_state == "APPENDIX":
+            saw_appendix = True
+        time.sleep(0.02)
+    assert state.current_act == 2, f"Host failed to reach Act 2; current_act={state.current_act}"
+    assert saw_dilution and saw_appendix
+
+    # Capture initial Act 2 snapshot immediately (enemies frozen at initial spawn positions)
+    act2_snap = _capture_world_snapshot(state)
+    print("EVENT:" + json.dumps({"event": "HOST_ACT2_WARPED"}), flush=True)
+
+    # Keep pumping network heartbeats until Client finishes Act 2 transition
+    done_deadline = time.time() + 25.0
+    while time.time() < done_deadline and not os.path.exists(done_flag_path):
+        state.drain_network_events()
+        time.sleep(0.03)
+    assert os.path.exists(done_flag_path), "Host timed out waiting for Client Act 2 completion"
+
+    payload = {
+        "saw_dilution": saw_dilution,
+        "saw_appendix": saw_appendix,
+        "act2": act2_snap,
+    }
+    with open(snapshot_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    print("EVENT:" + json.dumps({"event": "HOST_DONE"}), flush=True)
+finally:
+    state.network_manager.stop_network()
+    state.shutdown_save_worker(timeout=1.0)
+"""
+
+_ACT2_CLIENT_WORKER_CODE = r"""
+import json, sys, time
+import main as game_main
+from engine.game_state import GameState
+
+lan_port = int(sys.argv[1])
+udp_port = int(sys.argv[2])
+snapshot_path = sys.argv[3]
+
+def _capture_world_snapshot(st):
+    enemies = sorted(
+        (
+            [type(e).__name__, str(getattr(e, "name", "")), round(float(e.x), 1), round(float(e.y), 1)]
+            for e in st.enemies
+        )
+    )
+    interactables = sorted(
+        (
+            [type(o).__name__, str(getattr(o, "name", "")), round(float(o.x), 1), round(float(o.y), 1)]
+            for o in st.world.interactables
+        )
+    )
+    return {
+        "current_act": int(st.current_act),
+        "in_sanctuary": bool(st.in_sanctuary),
+        "world_name": str(getattr(st.world, "name", "")),
+        "active_biome": str(st._resolve_active_biome_key()),
+        "grid_height": len(st.world.grid),
+        "grid_width": len(st.world.grid[0]) if st.world.grid else 0,
+        "grid": [list(row) for row in st.world.grid],
+        "boss_coords_list": list(getattr(st.world, "boss_coords_list", []) or []),
+        "enemies": enemies,
+        "interactables": interactables,
+        "active_choice_cleared": st.active_choice is None,
+    }
+
+args = game_main.parse_args(["--lan-port", str(lan_port), "--udp-port", str(udp_port), "--auto-join", "127.0.0.1"])
+state = GameState(
+    auto_load=False,
+    offline_only=args.offline,
+    lan_port=args.lan_port,
+    local_udp_port=args.udp_port,
+)
+state.network_manager.identity = "Act2Guest"
+try:
+    in_title = game_main.configure_auto_coop_session(args, state)
+    assert in_title is False
+    assert state.network_manager.network_mode == "CLIENT"
+    assert state.network_manager.is_connected is True
+
+    # Stage 1: Wait until Client auto-joins Host Act 1 via MAP_RESPONSE
+    join_deadline = time.time() + 25.0
+    while time.time() < join_deadline:
+        state.drain_network_events()
+        if not state.in_sanctuary and state.world.name == "generated_world_client" and state.current_act == 1:
+            break
+        time.sleep(0.03)
+    assert state.in_sanctuary is False and state.current_act == 1, "Client failed to join Act 1"
+
+    # Open ChoiceOfFates modal on Client so we verify Act 2 transition clears it cleanly
+    state.active_choice = {
+        "options": [
+            {"name": "Blessing A", "desc": "A", "apply": lambda _gs: None},
+            {"name": "Blessing B", "desc": "B", "apply": lambda _gs: None},
+        ],
+        "selected_index": 0,
+    }
+    print("EVENT:" + json.dumps({"event": "CLIENT_ACT1_READY"}), flush=True)
+
+    # Stage 2: Pump update() until Host finishes Dilution -> Appendix -> Act 2 and Client warps to Act 2
+    act2_deadline = time.time() + 30.0
+    while time.time() < act2_deadline:
+        state.update(0.1, {"move": (0, 0)})
+        if state.current_act == 2 and not state.warp_controller.is_active():
+            break
+        time.sleep(0.02)
+    assert state.current_act == 2, f"Client failed to warp into Act 2; current_act={state.current_act}"
+    assert state.active_choice is None, "Client active_choice was not cleared on Act 2 transition"
+
+    act2_snap = _capture_world_snapshot(state)
+    with open(snapshot_path, "w", encoding="utf-8") as fh:
+        json.dump({"act2": act2_snap}, fh)
+    print("EVENT:" + json.dumps({"event": "CLIENT_ACT2_WARPED"}), flush=True)
+    print("EVENT:" + json.dumps({"event": "CLIENT_DONE"}), flush=True)
+finally:
+    state.network_manager.stop_network()
+    state.shutdown_save_worker(timeout=1.0)
+"""
+
+
+def test_two_process_act1_to_act2_night_boss_warp_and_map_parity(tmp_path):
+    """Live two-process test: Act 1 Night Boss defeat -> Dilution -> Appendix -> Act 2 warp & 440x440 map parity."""
+    lan_port = _pick_free_lan_base_port()
+    host_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+    client_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+    while client_udp_port in (host_udp_port, lan_port, lan_port + 1, lan_port + 2):
+        client_udp_port = _pick_free_port(socket.SOCK_DGRAM)
+
+    boss_flag = tmp_path / "defeat_act1_boss.flag"
+    done_flag = tmp_path / "client_act2_done.flag"
+    host_snapshot_path = tmp_path / "host_act2_snapshot.json"
+    client_snapshot_path = tmp_path / "client_act2_snapshot.json"
+
+    env = dict(os.environ)
+    env["SDL_VIDEODRIVER"] = "dummy"
+    env["SDL_AUDIODRIVER"] = "dummy"
+    env["PYTHONUNBUFFERED"] = "1"
+    env["TMPDIR"] = str(tmp_path)
+
+    host_proc = None
+    client_proc = None
+    try:
+        host_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _ACT2_HOST_WORKER_CODE,
+                str(lan_port),
+                str(host_udp_port),
+                str(boss_flag),
+                str(done_flag),
+                str(host_snapshot_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        ready_ev = _read_event_line(host_proc, "HOST_READY", timeout_s=15.0)
+        assert ready_ev["tcp_port"] == lan_port + 1
+
+        client_proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _ACT2_CLIENT_WORKER_CODE,
+                str(lan_port),
+                str(client_udp_port),
+                str(client_snapshot_path),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+
+        _read_event_line(host_proc, "HOST_ACT1_LAUNCHED", timeout_s=25.0)
+        _read_event_line(client_proc, "CLIENT_ACT1_READY", timeout_s=25.0)
+
+        # Trigger Host Night Boss defeat -> Dilution -> Appendix -> Act 2 warp
+        boss_flag.write_text("defeat", encoding="utf-8")
+        _read_event_line(host_proc, "HOST_ACT2_WARPED", timeout_s=25.0)
+        _read_event_line(client_proc, "CLIENT_ACT2_WARPED", timeout_s=30.0)
+        done_flag.write_text("done", encoding="utf-8")
+
+        _read_event_line(host_proc, "HOST_DONE", timeout_s=15.0)
+        _read_event_line(client_proc, "CLIENT_DONE", timeout_s=15.0)
+
+        assert host_proc.wait(timeout=5.0) == 0
+        assert client_proc.wait(timeout=5.0) == 0
+
+        host_data = json.loads(host_snapshot_path.read_text(encoding="utf-8"))
+        client_data = json.loads(client_snapshot_path.read_text(encoding="utf-8"))
+        assert host_data["saw_dilution"] is True
+        assert host_data["saw_appendix"] is True
+
+        host_act2 = host_data["act2"]
+        client_act2 = client_data["act2"]
+
+        assert host_act2["current_act"] == 2
+        assert client_act2["current_act"] == 2
+        assert host_act2["in_sanctuary"] is False
+        assert client_act2["in_sanctuary"] is False
+        assert client_act2["active_choice_cleared"] is True
+
+        assert host_act2["grid_height"] == 440
+        assert host_act2["grid_width"] == 440
+        assert client_act2["grid_height"] == 440
+        assert client_act2["grid_width"] == 440
+        assert host_act2["grid"] == client_act2["grid"]
+
+        assert host_act2["active_biome"] == "swamp_mire"
+        assert client_act2["active_biome"] == host_act2["active_biome"]
+        assert host_act2["boss_coords_list"]
+        assert client_act2["boss_coords_list"] == host_act2["boss_coords_list"]
+
+        assert host_act2["enemies"]
+        assert client_act2["enemies"] == host_act2["enemies"]
+
+        assert host_act2["interactables"]
+        assert client_act2["interactables"] == host_act2["interactables"]
+    finally:
+        for proc in (client_proc, host_proc):
+            if proc is not None:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                if proc.stdout is not None:
+                    proc.stdout.close()

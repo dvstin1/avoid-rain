@@ -533,3 +533,252 @@ def test_respite_enemy_stasis_and_aggro_exclusion_for_resting_peers():
     finally:
         client_state.shutdown_save_worker(timeout=1.0)
         host_state.shutdown_save_worker(timeout=1.0)
+
+
+def test_client_act2_catchup_warp_when_target_cleared_and_active_choice_cleaned(monkeypatch, tmp_path):
+    """Client in Act 1 catches up to Act 2 on Host current_act==2 (act_warp_target=None) and clears active_choice."""
+    monkeypatch.setattr(
+        constants,
+        "get_generated_world_path",
+        lambda: str(tmp_path / "avoid_rain_generated_world.json"),
+    )
+    host_state = GameState(auto_load=False, offline_only=True)
+    client_state = GameState(auto_load=False, offline_only=True)
+    try:
+        host_state.network_manager.network_mode = "HOST"
+        host_state.start_two_act_run("windy_ridge", "swamp_mire")
+        act2_world = host_state.act_worlds[2]
+
+        # Configure Client still stranded in Act 1 with open ChoiceOfFates modal and missing act_worlds[2]
+        client_state.network_manager.network_mode = "CLIENT"
+        client_state.network_manager.is_connected = True
+        client_state.in_sanctuary = False
+        client_state.waiting_for_host_run = False
+        client_state.world.name = "generated_world_client"
+        client_state.current_act = 1
+        client_state.run_biomes = dict(host_state.run_biomes)
+        client_state.act_worlds = {}
+        client_state.act2_world_data = None
+        client_state.active_choice = {
+            "options": [
+                {"name": "Option A", "desc": "Buff A", "apply": lambda _gs: None},
+                {"name": "Option B", "desc": "Buff B", "apply": lambda _gs: None},
+            ],
+            "selected_index": 0,
+        }
+
+        # 1. Transient fetch_host_map() failure is throttled by cooldown so repeated heartbeats don't spam TCP
+        fetch_calls = []
+        fake_clock = [100.0]
+        monkeypatch.setattr("engine.game_state.time.time", lambda: fake_clock[0])
+
+        def _failing_fetch():
+            fetch_calls.append("fail")
+            return False
+
+        monkeypatch.setattr(client_state, "fetch_host_map", _failing_fetch)
+        host_cleared_payload = {
+            "current_act": 2,
+            "act_warp_target": None,
+            "empowered_act": True,
+        }
+        client_state.apply_remote_state(("127.0.0.1", 55557), host_cleared_payload)
+        client_state.apply_remote_state(("127.0.0.1", 55557), host_cleared_payload)
+        assert len(fetch_calls) == 1
+        assert client_state.warp_controller.is_active() is False
+
+        # 2. Once cooldown elapses and fetch_host_map() populates act_worlds[2], catch-up warp launches immediately
+        fake_clock[0] += constants.NET_ACT_CATCHUP_FETCH_COOLDOWN + 0.1
+
+        def _succeeding_fetch():
+            fetch_calls.append("ok")
+            client_state.act_worlds[2] = act2_world
+            client_state.act2_world_data = act2_world
+            return True
+
+        monkeypatch.setattr(client_state, "fetch_host_map", _succeeding_fetch)
+        client_state.apply_remote_state(("127.0.0.1", 55557), host_cleared_payload)
+        assert len(fetch_calls) == 2
+        assert client_state.warp_controller.is_active() is True
+        assert client_state.warp_controller.target == "act2"
+
+        # Complete the Ink & Fog warp -> transition_to_act(2) runs and clears active_choice
+        for _ in range(180):
+            if not client_state.warp_controller.is_active():
+                break
+            client_state.warp_controller.update(1.0 / 30.0, client_state)
+
+        assert client_state.current_act == 2
+        assert client_state.active_choice is None
+        assert client_state._resolve_active_biome_key() == "swamp_mire"
+    finally:
+        client_state.shutdown_save_worker(timeout=1.0)
+        host_state.shutdown_save_worker(timeout=1.0)
+
+
+def test_coop_spawn_offset_host_client_slots_and_wall_fallback():
+    """Verify _resolve_coop_spawn_position assigns slot 0 to Host, +28px to Client, and falls back when walled."""
+    state = GameState(auto_load=False, offline_only=True)
+    try:
+        # Build a clean 12x12 open floor grid
+        state.world.grid = [[constants.TILE_EMPTY for _ in range(12)] for _ in range(12)]
+        state.world.interactables = []
+        base_x, base_y = 200.0, 200.0
+
+        # 1. Offline / solo returns exact base coordinates
+        state.network_manager.network_mode = "OFFLINE"
+        assert state._resolve_coop_spawn_position(base_x, base_y) == (base_x, base_y)
+
+        # 2. Host always receives slot 0 (0, 0)
+        state.network_manager.network_mode = "HOST"
+        state.network_manager.peer_id = "peer_host"
+        assert state._resolve_coop_spawn_position(base_x, base_y) == (base_x, base_y)
+
+        # 3. Client excludes Host peer_id and takes slot 1 (+28px X)
+        state.network_manager.network_mode = "CLIENT"
+        state.network_manager.peer_id = "peer_client_a"
+        state.network_manager.server_peer_id = "peer_host"
+        state.network_manager.remote_players = {
+            "peer_host": {"peer_id": "peer_host", "is_host": True, "x": base_x, "y": base_y},
+        }
+        assert state._resolve_coop_spawn_position(base_x, base_y) == (base_x + 28.0, base_y)
+
+        # Second Client with higher peer_id takes slot 2 (-28px X)
+        state.network_manager.peer_id = "peer_client_b"
+        state.network_manager.remote_players["peer_client_a"] = {
+            "peer_id": "peer_client_a",
+            "is_host": False,
+            "x": base_x + 28.0,
+            "y": base_y,
+        }
+        assert state._resolve_coop_spawn_position(base_x, base_y) == (base_x - 28.0, base_y)
+
+        # 4. Wall collision at candidate (+28, 0) falls back cleanly to (base_x, base_y)
+        state.network_manager.peer_id = "peer_client_a"
+        state.network_manager.remote_players.pop("peer_client_a", None)
+        # Player at (200, 200) occupies tile col 5; +28px reaches x=268 -> tile col 6 (240..280)
+        state.world.grid[5][6] = constants.TILE_WALL
+        assert state._resolve_coop_spawn_position(base_x, base_y) == (base_x, base_y)
+    finally:
+        state.shutdown_save_worker(timeout=1.0)
+
+
+def test_ysorted_scholar_rendering_and_overlapping_nameplate_offset():
+    """Verify local + remote Scholars sort by foot Y (y + height) and overlapping nameplates stack vertically."""
+    screen = pygame.Surface((640, 360))
+    renderer = Renderer(screen)
+    state = GameState(auto_load=False, offline_only=True)
+    try:
+        state.in_sanctuary = False
+        state.current_act = 1
+        state.run_biomes = {"act1": "windy_ridge"}
+        state.world.name = "generated_world_client"
+        state.network_manager.network_mode = "CLIENT"
+        state.player.x, state.player.y = 200.0, 200.0
+
+        # Remote Scholar north of local (smaller foot Y) must draw BEFORE local Scholar
+        state.network_manager.remote_players = {
+            "peer_north": {
+                "peer_id": "peer_north",
+                "identity": "NorthPeer",
+                "x": 200.0,
+                "y": 150.0,
+                "in_sanctuary": False,
+                "world_kind": "run",
+                "active_biome": "windy_ridge",
+                "current_act": 1,
+            },
+            "peer_south": {
+                "peer_id": "peer_south",
+                "identity": "SouthPeer",
+                "x": 200.0,
+                "y": 250.0,
+                "in_sanctuary": False,
+                "world_kind": "run",
+                "active_biome": "windy_ridge",
+                "current_act": 1,
+            },
+        }
+
+        draw_order = []
+        in_local_ghost = [False]
+        orig_rig = renderer.draw_player_rig
+        orig_ghost = renderer.draw_actor_ghost
+
+        def _spy_rig(*args, **kwargs):
+            if not in_local_ghost[0]:
+                draw_rect = kwargs.get("draw_rect")
+                draw_order.append(("remote", draw_rect.y if draw_rect else None))
+            return orig_rig(*args, **kwargs)
+
+        def _spy_ghost(actor, ox, oy, st):
+            draw_order.append(("local", int(round(actor.y - oy))))
+            in_local_ghost[0] = True
+            try:
+                return orig_ghost(actor, ox, oy, st)
+            finally:
+                in_local_ghost[0] = False
+
+        renderer.draw_player_rig = _spy_rig
+        renderer.draw_actor_ghost = _spy_ghost
+        try:
+            rendered = renderer.draw_remote_players(state, 0.0, 0.0, include_local=True)
+        finally:
+            renderer.draw_player_rig = orig_rig
+            renderer.draw_actor_ghost = orig_ghost
+
+        assert rendered == 2
+        assert draw_order == [("remote", 150), ("local", 200), ("remote", 250)]
+
+        # Overlapping remote nameplates (side-by-side at same Y) must be offset vertically so rects do not intersect
+        state.network_manager.remote_players = {
+            "peer_left": {
+                "peer_id": "peer_left",
+                "identity": "ScholarAlpha",
+                "x": 200.0,
+                "y": 180.0,
+                "in_sanctuary": False,
+                "world_kind": "run",
+                "active_biome": "windy_ridge",
+                "current_act": 1,
+            },
+            "peer_right": {
+                "peer_id": "peer_right",
+                "identity": "ScholarBeta",
+                "x": 228.0,
+                "y": 180.0,
+                "in_sanctuary": False,
+                "world_kind": "run",
+                "active_biome": "windy_ridge",
+                "current_act": 1,
+            },
+        }
+        spy_font = _SpyFont()
+        orig_font = renderer.small_font
+        orig_draw_line = pygame.draw.line
+        underline_segments = []
+
+        def _spy_draw_line(surf, color, start_pos, end_pos, width=1):
+            if color in (constants.NET_REMOTE_HOST_TRIM_COLOR, constants.NET_REMOTE_GUEST_TRIM_COLOR):
+                underline_segments.append((start_pos, end_pos))
+            return orig_draw_line(surf, color, start_pos, end_pos, width)
+
+        renderer.small_font = spy_font
+        renderer.draw_player_rig = lambda *a, **kw: None
+        pygame.draw.line = _spy_draw_line
+        try:
+            assert renderer.draw_remote_players(state, 0.0, 0.0) == 2
+        finally:
+            pygame.draw.line = orig_draw_line
+            renderer.draw_player_rig = orig_rig
+            renderer.small_font = orig_font
+
+        assert len(underline_segments) == 2
+        first_start, first_end = underline_segments[0]
+        second_start, second_end = underline_segments[1]
+        first_rect = pygame.Rect(first_start[0], first_start[1] - 16, first_end[0] - first_start[0], 18)
+        second_rect = pygame.Rect(second_start[0], second_start[1] - 16, second_end[0] - second_start[0], 18)
+        assert second_rect.y < first_rect.y
+        assert not first_rect.colliderect(second_rect)
+    finally:
+        state.shutdown_save_worker(timeout=1.0)
