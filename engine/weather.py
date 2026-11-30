@@ -5,8 +5,10 @@ Handles the spatial contraction logic and exposure damage.
 Supports multiple boss phases (Night 1, Night 2) and The Dilution.
 """
 import math
+import time
 from constants import (
     TILE_SIZE, WEATHER_WAIT_DURATION, WEATHER_SHRINK_DURATION,
+    NET_WEATHER_DEAD_RECKON_MAX_SEC,
     TILE_STRUCTURE, TILE_RESPITE,
     RAIN_AUDIO_WARNING_BUFFER, RAIN_AUDIO_APPROACH_MAX,
     RAIN_AUDIO_INSIDE_MIN, RAIN_AUDIO_INSIDE_MAX,
@@ -40,27 +42,42 @@ class WeatherManager:
         self.rain_dps = 2.0
         self.rain_audio_intensity = 0.0
         self.rain_boss_fade = 1.0
+        self._last_weather_sync_time: float = 0.0
+        self._synced_weather_center: tuple[float, float] | None = None
 
     def set_boss_coords_list(self, coords_list):
         """Update the list of potential boss centers."""
         self.boss_coords_list = coords_list
         self.current_boss_idx = 0
 
+    def _get_active_center_px(self):
+        """Return active safe-circle center in world pixels, falling back to synced Host center."""
+        if self.boss_coords_list and 0 <= self.current_boss_idx < len(self.boss_coords_list):
+            coords = self.boss_coords_list[self.current_boss_idx]
+            return float(coords['x']) * TILE_SIZE, float(coords['y']) * TILE_SIZE
+        if self._synced_weather_center is not None:
+            return self._synced_weather_center
+        return None
+
     def is_pos_safe(self, x, y):
         """Check if a world coordinate is currently inside the safe zone."""
-        if self.bleed_state == "DILUTION" or not self.boss_coords_list:
+        if self.bleed_state in ("DILUTION", "APPENDIX"):
             return True
-            
-        coords = self.boss_coords_list[self.current_boss_idx]
-        bcx, bcy = coords['x'] * TILE_SIZE, coords['y'] * TILE_SIZE
+        center = self._get_active_center_px()
+        if center is None:
+            return True
+        bcx, bcy = center
         dist_sq = (x - bcx)**2 + (y - bcy)**2
         return dist_sq <= self.active_safe_radius**2
 
     def get_current_boss_coords(self):
         """Return the center point for the currently targeted boss arena."""
-        if not self.boss_coords_list or self.current_boss_idx >= len(self.boss_coords_list):
-            return None
-        return self.boss_coords_list[self.current_boss_idx]
+        if self.boss_coords_list and 0 <= self.current_boss_idx < len(self.boss_coords_list):
+            return self.boss_coords_list[self.current_boss_idx]
+        if self._synced_weather_center is not None:
+            cx, cy = self._synced_weather_center
+            return {"x": cx / TILE_SIZE, "y": cy / TILE_SIZE}
+        return None
 
     def compute_target_rain_intensity(self, player_x, player_y, world=None):
         """Return distance-based target rain audio intensity in [0.0, 1.0]."""
@@ -69,11 +86,11 @@ class WeatherManager:
             return 0.0
         if self.bleed_state in ("DILUTION", "APPENDIX"):
             return 0.0
-        if not self.boss_coords_list or self.current_boss_idx >= len(self.boss_coords_list):
+        center = self._get_active_center_px()
+        if center is None:
             return 0.0
 
-        coords = self.boss_coords_list[self.current_boss_idx]
-        bcx, bcy = coords['x'] * TILE_SIZE, coords['y'] * TILE_SIZE
+        bcx, bcy = center
         dist = math.hypot(player_x - bcx, player_y - bcy)
         signed_dist = dist - self.active_safe_radius
 
@@ -85,6 +102,36 @@ class WeatherManager:
 
         depth = min(1.0, signed_dist / RAIN_AUDIO_INSIDE_RAMP_DIST)
         return RAIN_AUDIO_INSIDE_MIN + depth * (RAIN_AUDIO_INSIDE_MAX - RAIN_AUDIO_INSIDE_MIN)
+
+    def sync_network_state(self, w_data: dict, now: float | None = None) -> None:
+        """Apply an authoritative Host weather snapshot on a Client and timestamp the sync."""
+        if not isinstance(w_data, dict):
+            return
+        if "radius" in w_data and w_data["radius"] is not None:
+            self.active_safe_radius = float(w_data["radius"])
+        if "target_radius" in w_data and w_data["target_radius"] is not None:
+            self.target_radius = float(w_data["target_radius"])
+        state_val = w_data.get("state", w_data.get("bleed_state"))
+        if state_val is not None:
+            self.bleed_state = str(state_val)
+        if "timer" in w_data and w_data["timer"] is not None:
+            self.timer = max(0.0, float(w_data["timer"]))
+        if "grace_timer" in w_data and w_data["grace_timer"] is not None:
+            self.grace_timer = max(0.0, float(w_data["grace_timer"]))
+        step_val = w_data.get("step_idx", w_data.get("current_step_idx"))
+        if step_val is not None:
+            self.current_step_idx = int(step_val)
+        boss_val = w_data.get("boss_idx", w_data.get("current_boss_idx"))
+        if boss_val is not None:
+            self.current_boss_idx = int(boss_val)
+        if "paused" in w_data:
+            self.paused = bool(w_data["paused"])
+        if "rain_dps" in w_data and w_data["rain_dps"] is not None:
+            self.rain_dps = float(w_data["rain_dps"])
+        center = w_data.get("center")
+        if isinstance(center, (list, tuple)) and len(center) >= 2:
+            self._synced_weather_center = (float(center[0]), float(center[1]))
+        self._last_weather_sync_time = float(now) if now is not None else time.monotonic()
 
     def update_rain_intensity(self, dt, player, world, boss_combat_active=False):
         """Update rain_audio_intensity with boss-music fade-out and Sanctuary muting."""
@@ -104,7 +151,65 @@ class WeatherManager:
         self.rain_audio_intensity = max(0.0, min(1.0, target * self.rain_boss_fade))
         return self.rain_audio_intensity
 
-    def update(self, dt, player, world, audio_manager=None, boss_combat_active=False):
+    def update(
+        self,
+        dt,
+        player,
+        world,
+        audio_manager=None,
+        boss_combat_active=False,
+        is_client=False,
+        now=None,
+    ):
+        if is_client:
+            w_name = getattr(world, 'name', '') if world is not None else ''
+            if w_name == "sanctuary":
+                self.update_rain_intensity(dt, player, world, boss_combat_active=boss_combat_active)
+                if player is not None:
+                    player.is_exposed = False
+                return
+            if getattr(self, 'paused', False):
+                if player is not None:
+                    player.is_exposed = False
+                self.update_rain_intensity(dt, player, world, boss_combat_active=boss_combat_active)
+                return
+            if w_name not in ("final_boss", "night_boss_arena"):
+                cur_now = float(now) if now is not None else time.monotonic()
+                if (
+                    self.bleed_state == "SHRINKING"
+                    and self.timer > 0.0
+                    and self.active_safe_radius > self.target_radius
+                    and (cur_now - self._last_weather_sync_time) <= NET_WEATHER_DEAD_RECKON_MAX_SEC
+                ):
+                    shrink_speed = (self.active_safe_radius - self.target_radius) / self.timer
+                    self.active_safe_radius = max(
+                        self.target_radius,
+                        self.active_safe_radius - shrink_speed * dt,
+                    )
+                    self.timer = max(0.0, self.timer - dt)
+            self.update_rain_intensity(dt, player, world, boss_combat_active=boss_combat_active)
+            if player is not None:
+                if (
+                    w_name in ("final_boss", "night_boss_arena")
+                    or self.bleed_state in ("DILUTION", "APPENDIX")
+                    or getattr(player, 'storm_immunity_timer', 0.0) > 0.0
+                ):
+                    player.is_exposed = False
+                else:
+                    px, py = player.get_center()
+                    is_outside = not self.is_pos_safe(px, py)
+                    if is_outside:
+                        tx, ty = int(px // TILE_SIZE), int(py // TILE_SIZE)
+                        is_sheltered = False
+                        grid = getattr(world, "grid", None) if world is not None else None
+                        if grid and 0 <= ty < len(grid) and 0 <= tx < len(grid[0]):
+                            if grid[ty][tx] in (TILE_STRUCTURE, TILE_RESPITE):
+                                is_sheltered = True
+                        player.is_exposed = not is_sheltered
+                    else:
+                        player.is_exposed = False
+            return
+
         self.update_rain_intensity(dt, player, world, boss_combat_active=boss_combat_active)
 
         # Hub Isolation Rule: Weather system completely freezes in the Sanctuary

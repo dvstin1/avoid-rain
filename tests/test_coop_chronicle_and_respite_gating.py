@@ -65,8 +65,9 @@ def test_client_chronicle_warp_blocked_no_split_brain_and_clean_join_cleanup(mon
         assert state.warp_controller.is_active() is False
         assert state.in_sanctuary is True
         assert state.world.name == "sanctuary"
-        assert state.active_dialogue == constants.CHRONICLE_HOST_ONLY_MSG
-        assert state.bloom_text == constants.CHRONICLE_HOST_ONLY_MSG
+        expected_wait_msg = "Waiting for the Host Scholar to read the Chronicle..."
+        assert state.active_dialogue == {"speaker": "The Chronicle", "text": expected_wait_msg}
+        assert state.bloom_text == expected_wait_msg
         assert not create_world_calls
 
         # 2. WarpPortal.apply_transfer() when fetch_host_map() fails must return early without split-brain
@@ -79,7 +80,7 @@ def test_client_chronicle_warp_blocked_no_split_brain_and_clean_join_cleanup(mon
         # 3. Open Sanctuary menus/dialogs & start an active warp_controller; join_host_active_run() clears them all
         state.chronicle_dialog = {"step": 1}
         state.binder_dialog = {"open": True}
-        state.active_dialogue = constants.CHRONICLE_HOST_ONLY_MSG
+        state.active_dialogue = {"speaker": "The Chronicle", "text": expected_wait_msg}
         state.active_respite = Respite((40, 40), (40, 40))
         state.warp_controller.start_warp(state.player, "sanctuary")
         assert state.warp_controller.is_active() is True

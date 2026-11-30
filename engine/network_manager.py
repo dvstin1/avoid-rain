@@ -90,6 +90,7 @@ class NetworkManager:
         self.connected_peers: Dict[str, Dict[str, Any]] = {}  # {peer_id: {...}}
         self.server_address: Optional[str] = None
         self.server_peer_id: Optional[str] = None
+        self.server_identity: Optional[str] = None
         self.server_last_seen = 0.0
 
         # Keyed by peer_id (with identity fallback for legacy/synthetic tests)
@@ -308,6 +309,7 @@ class NetworkManager:
         self.remote_players = {}
         self.server_address = None
         self.server_peer_id = None
+        self.server_identity = None
 
         current = threading.current_thread()
         for t in self.threads:
@@ -459,6 +461,7 @@ class NetworkManager:
             if response.get("status") == "ACCEPTED":
                 self.server_address = address
                 self.server_peer_id = response.get("peer_id")
+                self.server_identity = response.get("identity")
                 resp_udp_port = response.get("udp_port")
                 if isinstance(resp_udp_port, int) and resp_udp_port > 0:
                     self.host_udp_port = resp_udp_port

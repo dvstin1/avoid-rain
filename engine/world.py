@@ -118,12 +118,17 @@ class WarpPortal(GameObject):
             is_client = bool(net_mgr is not None and getattr(net_mgr, "network_mode", "OFFLINE") == "CLIENT")
             if is_client and self.target_name in ("macro_world", "outside"):
                 if not game_state.fetch_host_map():
-                    from constants import CHRONICLE_HOST_ONLY_MSG
                     print("[NETWORK] Client map fetch unavailable; staying in Sanctuary awaiting Host warp.")
+                    host_name = (
+                        game_state.get_host_display_name()
+                        if hasattr(game_state, "get_host_display_name")
+                        else "the Host Scholar"
+                    )
+                    wait_msg = f"Waiting for {host_name} to read the Chronicle..."
                     if hasattr(game_state, "trigger_bloom"):
-                        game_state.trigger_bloom(CHRONICLE_HOST_ONLY_MSG, priority=2)
+                        game_state.trigger_bloom(wait_msg, priority=2)
                     if getattr(game_state, "in_sanctuary", False):
-                        game_state.active_dialogue = CHRONICLE_HOST_ONLY_MSG
+                        game_state.active_dialogue = {"speaker": "The Chronicle", "text": wait_msg}
                     return
             else:
                 game_state.world = create_world(

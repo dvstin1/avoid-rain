@@ -98,10 +98,16 @@ def roll_drop(source_tier: int, position: tuple, state: any):
     - Reward: Choice of Fates (Stat Choice).
     """
     import random
-    from constants import BARREL_DROP_CHANCE, ENEMY_PAGE_DROP_CHANCE, scale_pages_for_act
+    from constants import (
+        BARREL_DROP_CHANCE,
+        ENEMY_PAGE_DROP_CHANCE,
+        NET_LOOT_DROP_LOG_MAX,
+        scale_pages_for_act,
+    )
     x, y = position
     act_num = int(getattr(state, "current_act", 1) or 1)
-    
+    pre_loot_count = len(state.loot)
+
     if source_tier == 4:
         # Assuming Barrel for now as they are the only Tier 4 in-game
         if random.random() < BARREL_DROP_CHANCE:
@@ -110,17 +116,17 @@ def roll_drop(source_tier: int, position: tuple, state: any):
                 state.loot.append(TornPage(x, y, amount=amt))
             else:
                 state.loot.append(HealItem(x, y))
-                
+
     elif source_tier == 3:
         if random.random() < ENEMY_PAGE_DROP_CHANCE:
             amt = scale_pages_for_act(random.randint(5, 10), act_num)
             state.loot.append(TornPage(x, y, amount=amt))
-            
+
     elif source_tier == 2:
         # Guaranteed bundle
         amt = scale_pages_for_act(random.randint(20, 50), act_num)
         state.loot.append(TornPage(x, y, amount=amt))
-        
+
     elif source_tier == 1:
         # Choice of Fates + Bonus Loot (deduplicated if boss.on_death already spawned one)
         if not any(isinstance(item, ChoiceOfFates) for item in state.loot):
@@ -133,10 +139,44 @@ def roll_drop(source_tier: int, position: tuple, state: any):
         if random.random() < 0.8:
             state.loot.append(HealItem(x - 20, y))
             state.loot.append(HealItem(x, y + 20))
-            
+
     elif source_tier == 0:
         # Final Redaction: No tangible rewards, only story closure
         pass
+
+    # Record Host-side Tier 2/3/4 drops into the rolling co-op loot log (Tier 1 uses pending_boss_rewards)
+    if source_tier in (2, 3, 4) and hasattr(state, "pending_loot_drops"):
+        net_mgr = getattr(state, "network_manager", None)
+        if net_mgr is not None and getattr(net_mgr, "network_mode", "OFFLINE") != "CLIENT":
+            new_items = state.loot[pre_loot_count:]
+            if new_items:
+                seq = int(getattr(state, "_loot_drop_seq", 0))
+                for item in new_items:
+                    if isinstance(item, TornPage):
+                        seq += 1
+                        state.pending_loot_drops.append(
+                            {
+                                "drop_id": f"loot_{seq}",
+                                "kind": "torn_page",
+                                "x": round(float(item.x), 1),
+                                "y": round(float(item.y), 1),
+                                "amount": int(getattr(item, "amount", 1) or 1),
+                            }
+                        )
+                    elif isinstance(item, HealItem):
+                        seq += 1
+                        state.pending_loot_drops.append(
+                            {
+                                "drop_id": f"loot_{seq}",
+                                "kind": "heal_item",
+                                "x": round(float(item.x), 1),
+                                "y": round(float(item.y), 1),
+                                "amount": 1,
+                            }
+                        )
+                state._loot_drop_seq = seq
+                if len(state.pending_loot_drops) > NET_LOOT_DROP_LOG_MAX:
+                    del state.pending_loot_drops[:-NET_LOOT_DROP_LOG_MAX]
 
 
 class TornPage:

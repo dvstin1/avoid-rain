@@ -1461,7 +1461,10 @@ class Renderer:
     def draw_dialogue_box(self, state):
         """Draw a dialogue box."""
         dialogue = state.active_dialogue
-        if not dialogue: return
+        if not dialogue:
+            return
+        if isinstance(dialogue, str):
+            dialogue = {"speaker": "The Chronicle", "text": dialogue}
         mode = getattr(state, 'dialogue_mode', "STANDARD")
         speaker, text = dialogue.get("speaker", "Unknown"), dialogue.get("text", "")
         if mode == "EXPANDED":

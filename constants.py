@@ -466,6 +466,7 @@ SLUICE_LEVIATHAN_MUSIC = "boss_sluice_leviathan.ogg"
 # Standard Loot Drop Rate Constants
 ENEMY_PAGE_DROP_CHANCE = 0.09
 BARREL_DROP_CHANCE = 0.18
+NET_LOOT_DROP_LOG_MAX = 48
 
 # Fast-pursuit Bat enemy configuration
 BAT_MAX_HP = 35
@@ -754,6 +755,7 @@ WEATHER_MIN_RADIUS = 800.0  # Approx size of 40x40 module
 WEATHER_WAIT_DURATION = 60.0  # Phase 1 duration
 WEATHER_SHRINK_DURATION = 45.0 # Phase 2 duration
 WEATHER_DAMAGE_PER_SECOND = 2.0
+NET_WEATHER_DEAD_RECKON_MAX_SEC = 2.0
 COLOR_TOXIC_RAIN = (120, 255, 100, 100) # RGBA for translucent toxic green
 COLOR_SAFE_RAIN = (100, 200, 255, 80) # RGBA for clear, mundane rain (The Dilution)
 

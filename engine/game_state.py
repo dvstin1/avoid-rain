@@ -322,6 +322,9 @@ class GameState:
         self.pending_boss_rewards: list[dict] = []
         self._applied_boss_reward_ids: set[str] = set()
         self._boss_reward_seq: int = 0
+        self.pending_loot_drops: list[dict] = []
+        self._applied_loot_drop_ids: set[str] = set()
+        self._loot_drop_seq: int = 0
         self.coop_victory_event: Optional[dict] = None
         self._applied_victory_ids: set[str] = set()
         self._victory_event_seq: int = 0
@@ -685,6 +688,8 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self.coop_victory_event = None
         self._applied_victory_ids.clear()
         if self.stats:
@@ -889,12 +894,23 @@ class GameState:
             self.waiting_scholars = waiting_count
             state["host_in_run"] = bool(self.host_in_run)
             state["waiting_scholars"] = int(self.waiting_scholars)
-            state["weather"] = {
-                "radius": round(self.weather_manager.active_safe_radius, 1),
+            weather_payload = {
+                "radius": round(float(self.weather_manager.active_safe_radius), 1),
+                "target_radius": round(float(self.weather_manager.target_radius), 1),
                 "state": self.weather_manager.bleed_state,
-                "boss_idx": self.weather_manager.current_boss_idx,
+                "timer": round(float(getattr(self.weather_manager, "timer", 0.0)), 2),
+                "grace_timer": round(float(getattr(self.weather_manager, "grace_timer", 0.0)), 2),
+                "step_idx": int(getattr(self.weather_manager, "current_step_idx", 0)),
+                "boss_idx": int(self.weather_manager.current_boss_idx),
                 "paused": bool(getattr(self.weather_manager, "paused", False)),
+                "rain_dps": float(getattr(self.weather_manager, "rain_dps", 2.0)),
             }
+            boss_coords = self.weather_manager.get_current_boss_coords()
+            if isinstance(boss_coords, dict) and "x" in boss_coords and "y" in boss_coords:
+                bcx = float(boss_coords["x"]) * TILE_SIZE
+                bcy = float(boss_coords["y"]) * TILE_SIZE
+                weather_payload["center"] = [round(bcx, 1), round(bcy, 1)]
+            state["weather"] = weather_payload
             
             state["enemies"] = []
             for e in self.enemies:
@@ -926,6 +942,7 @@ class GameState:
             state["destroyed_props"] = list(self.destroyed_prop_ids)
             state["defeated_miniboss_ids"] = list(self.defeated_miniboss_ids)
             state["boss_rewards"] = list(self.pending_boss_rewards)
+            state["loot_drops"] = list(self.pending_loot_drops)
             state["coop_victory"] = (
                 dict(self.coop_victory_event)
                 if isinstance(self.coop_victory_event, dict)
@@ -1327,18 +1344,7 @@ class GameState:
             # 1. Weather (only for active runner Clients, never Waiting Scholars in Sanctuary)
             w_data = data.get("weather")
             if w_data and not (self.in_sanctuary and self.waiting_for_host_run):
-                self.weather_manager.active_safe_radius = float(
-                    w_data.get("radius", self.weather_manager.active_safe_radius)
-                )
-                self.weather_manager.bleed_state = w_data.get(
-                    "state", self.weather_manager.bleed_state
-                )
-                self.weather_manager.current_boss_idx = int(
-                    w_data.get("boss_idx", self.weather_manager.current_boss_idx)
-                )
-                self.weather_manager.paused = bool(
-                    w_data.get("paused", getattr(self.weather_manager, "paused", False))
-                )
+                self.weather_manager.sync_network_state(w_data)
                 if self.weather_manager.paused and self.player:
                     self.player.is_exposed = False
 
@@ -1441,6 +1447,7 @@ class GameState:
 
             self._try_complete_party_respite_exit()
             self._apply_remote_boss_rewards(data.get("boss_rewards"))
+            self._apply_remote_loot_drops(data.get("loot_drops", []))
             self._apply_remote_coop_victory(data.get("coop_victory"))
 
             if self.in_sanctuary and self.waiting_for_host_run:
@@ -1589,6 +1596,34 @@ class GameState:
                     if isinstance(w_entry, (list, tuple)) and len(w_entry) >= 3 and isinstance(w_entry[2], dict):
                         wx, wy, w_data = float(w_entry[0]), float(w_entry[1]), dict(w_entry[2])
                         world.interactables.append(WeaponPickup((wx, wy), w_data))
+
+    def _apply_remote_loot_drops(self, loot_drops) -> None:
+        """Idempotently materialize Host-replicated TornPage and HealItem drops on active runner Clients."""
+        if not loot_drops or not isinstance(loot_drops, list):
+            return
+        from engine.loot import HealItem, TornPage
+
+        for drop in loot_drops:
+            if not isinstance(drop, dict):
+                continue
+            drop_id = drop.get("drop_id")
+            if not drop_id:
+                continue
+            drop_id_str = str(drop_id)
+            if drop_id_str in self._applied_loot_drop_ids:
+                continue
+            self._applied_loot_drop_ids.add(drop_id_str)
+            if bool(getattr(self, "in_sanctuary", False)):
+                continue
+
+            kind = str(drop.get("kind") or "")
+            dx = float(drop.get("x", 0.0))
+            dy = float(drop.get("y", 0.0))
+            if kind == "torn_page":
+                amount = max(1, int(drop.get("amount", 1) or 1))
+                self.loot.append(TornPage(dx, dy, amount=amount))
+            elif kind == "heal_item":
+                self.loot.append(HealItem(dx, dy))
 
     def _apply_remote_coop_victory(self, coop_victory) -> None:
         """Idempotently apply Host-replicated Final Boss victory rewards and state to active runner Clients."""
@@ -2156,7 +2191,12 @@ class GameState:
             or self.weather_manager.bleed_state == "BOSS_PHASE"
         )
         self.weather_manager.update(
-            dt, self.player, self.world, audio_manager=audio_manager, boss_combat_active=boss_combat_active
+            dt,
+            self.player,
+            self.world,
+            audio_manager=audio_manager,
+            boss_combat_active=boss_combat_active,
+            is_client=is_client,
         )
         if audio_manager and hasattr(audio_manager, 'update_rain_audio'):
             audio_manager.update_rain_audio(self.weather_manager.rain_audio_intensity)
@@ -3924,6 +3964,8 @@ class GameState:
         self.last_zone_id = None
         self.coop_victory_event = None
         self._applied_victory_ids.clear()
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self._restore_dead_remote_players_hp()
         if hasattr(self, "marginalia_engine") and self.marginalia_engine:
             self.marginalia_engine.reset(self)
@@ -4028,6 +4070,8 @@ class GameState:
         self.active_respite = None
         self.respite_rested_during_menu = False
         self.respite_ready = False
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self.chronicle_dialog = None
         self.binder_dialog = None
         if (
@@ -4167,6 +4211,30 @@ class GameState:
             return self.respite_pulses.spawn_pulse(x, y, seed=seed)
         return None
 
+    def get_host_display_name(self) -> str:
+        """Return the connected Host Scholar's display name for client-facing messages."""
+        net_mgr = getattr(self, "network_manager", None)
+        if net_mgr is not None:
+            server_peer_id = getattr(net_mgr, "server_peer_id", None)
+            server_address = getattr(net_mgr, "server_address", None)
+            remote_players = getattr(net_mgr, "remote_players", None) or {}
+            for peer in remote_players.values():
+                if not isinstance(peer, dict):
+                    continue
+                is_host_entry = bool(peer.get("is_host"))
+                if not is_host_entry and server_peer_id and peer.get("peer_id") == server_peer_id:
+                    is_host_entry = True
+                if not is_host_entry and server_address and peer.get("addr") == server_address:
+                    is_host_entry = True
+                if is_host_entry:
+                    identity = str(peer.get("identity") or "").strip()
+                    if identity:
+                        return identity
+            server_identity = str(getattr(net_mgr, "server_identity", None) or "").strip()
+            if server_identity:
+                return server_identity
+        return "the Host Scholar"
+
     def start_warp(self, target, callback=None, confirmed=False, full_heal=False):
         """Initiate the three-stage Ink & Fog transit sequence."""
         self.close_respite_menu()
@@ -4177,9 +4245,10 @@ class GameState:
         net_mgr = getattr(self, 'network_manager', None)
         is_client = bool(net_mgr is not None and getattr(net_mgr, 'network_mode', 'OFFLINE') == "CLIENT")
         if is_client and target_name == "macro_world":
-            from constants import CHRONICLE_HOST_ONLY_MSG
-            self.active_dialogue = CHRONICLE_HOST_ONLY_MSG
-            self.trigger_bloom(CHRONICLE_HOST_ONLY_MSG, priority=2)
+            host_name = self.get_host_display_name()
+            wait_msg = f"Waiting for {host_name} to read the Chronicle..."
+            self.active_dialogue = {"speaker": "The Chronicle", "text": wait_msg}
+            self.trigger_bloom(wait_msg, priority=2)
             return False
         if not confirmed and not is_client and target_name == "macro_world":
             portal_obj = target if hasattr(target, 'target_name') else None
@@ -4256,6 +4325,8 @@ class GameState:
         self.active_boss_summons = []
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self.coop_victory_event = None
         self._applied_victory_ids.clear()
         self._restore_dead_remote_players_hp()
@@ -4368,6 +4439,8 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self.coop_victory_event = None
         self._applied_victory_ids.clear()
 
@@ -4613,6 +4686,8 @@ class GameState:
         self.respite_ready = False
         self.pending_boss_rewards.clear()
         self._applied_boss_reward_ids.clear()
+        self.pending_loot_drops.clear()
+        self._applied_loot_drop_ids.clear()
         self.coop_victory_event = None
         self._applied_victory_ids.clear()
         self.chronicle_dialog = None
