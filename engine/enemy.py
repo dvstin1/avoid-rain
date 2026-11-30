@@ -20,6 +20,7 @@ class Enemy(Actor):
         self.attack_type = "LUNGE" # Default for non-weapon enemies
         self.is_parryable = False
         self.damage = 0
+        self.damage_multiplier = 1.0
         self.is_empowered = False
         self.network_id = -1
         self.persistent_pursuit = False
@@ -62,6 +63,7 @@ class Enemy(Actor):
             self.hp = float(self.hp) * float(hp_multiplier)
         if damage_multiplier != 1.0:
             self.damage = float(self.damage) * float(damage_multiplier)
+            self.damage_multiplier = float(self.damage_multiplier) * float(damage_multiplier)
         if speed_multiplier != 1.0:
             self.speed = float(self.speed) * float(speed_multiplier)
             if hasattr(self, "pounce_speed"):
@@ -511,7 +513,7 @@ class Boss(Enemy):
             "y": float(start_y),
             "vx": ux * BOSS_BOLT_SPEED,
             "vy": uy * BOSS_BOLT_SPEED,
-            "damage": float(BOSS_BOLT_DAMAGE),
+            "damage": float(BOSS_BOLT_DAMAGE) * float(getattr(self, "damage_multiplier", 1.0)),
             "life": float(BOSS_BOLT_MAX_LIFETIME),
             "radius": int(BOSS_BOLT_RADIUS),
         })
@@ -1184,12 +1186,20 @@ class PunctuationWolfEnemy(Enemy):
 class NightBoss(Miniboss):
     """Dual-encounter boss."""
     def __init__(self, x, y, hp=None, id=None):
-        from constants import NIGHT_BOSS_MAX_HP, MINIBOSS_SPEED
+        from constants import (
+            MINIBOSS_SPEED,
+            NIGHT_BOSS_DAMAGE_SCALE_DEFAULT,
+            NIGHT_BOSS_DAMAGE_SCALES,
+            NIGHT_BOSS_MAX_HP,
+        )
         initial_hp = hp if hp is not None else NIGHT_BOSS_MAX_HP
         super().__init__(x, y, initial_hp, id=id)
         self.name = "Night Boss"
         self.speed = MINIBOSS_SPEED * 0.9
         self.loot_tier = 1
+        scale = float(NIGHT_BOSS_DAMAGE_SCALES.get(self.__class__.__name__, NIGHT_BOSS_DAMAGE_SCALE_DEFAULT))
+        self.damage_multiplier = scale
+        self.damage = float(self.damage) * scale
 
 
 class MarginWarden(Miniboss):
@@ -1400,13 +1410,14 @@ class SlugBoss(NightBoss):
             (ux * 34.0 + px * 58.0, uy * 34.0 + py * 58.0),
             (ux * 34.0 - px * 58.0, uy * 34.0 - py * 58.0),
         )
+        pool_damage = float(SLUG_BOSS_SLIME_POOL_DAMAGE) * float(self.damage_multiplier)
         for ox_p, oy_p in offsets[:SLUG_BOSS_SLIME_POOL_COUNT]:
             spawn_fn(
                 cx + ox_p,
                 cy + oy_p,
                 radius=SLUG_BOSS_SLIME_POOL_RADIUS,
                 duration=SLUG_BOSS_SLIME_POOL_DURATION,
-                damage=SLUG_BOSS_SLIME_POOL_DAMAGE,
+                damage=pool_damage,
             )
 
     def _update_chase(self, dt, state):
@@ -1645,6 +1656,7 @@ class MeadowCensorBoss(NightBoss):
             (ux * 42.0 + px * 68.0, uy * 42.0 + py * 68.0),
             (ux * 42.0 - px * 68.0, uy * 42.0 - py * 68.0),
         )
+        tar_damage = float(SLUG_BOSS_SLIME_POOL_DAMAGE) * float(self.damage_multiplier)
         for ox_p, oy_p in offsets[:MEADOW_CENSOR_TAR_POOL_COUNT]:
             try:
                 spawn_fn(
@@ -1652,7 +1664,7 @@ class MeadowCensorBoss(NightBoss):
                     cy + oy_p,
                     radius=SLUG_BOSS_SLIME_POOL_RADIUS,
                     duration=SLUG_BOSS_SLIME_POOL_DURATION,
-                    damage=SLUG_BOSS_SLIME_POOL_DAMAGE,
+                    damage=tar_damage,
                     style="tar",
                 )
             except TypeError:
@@ -1661,7 +1673,7 @@ class MeadowCensorBoss(NightBoss):
                     cy + oy_p,
                     radius=SLUG_BOSS_SLIME_POOL_RADIUS,
                     duration=SLUG_BOSS_SLIME_POOL_DURATION,
-                    damage=SLUG_BOSS_SLIME_POOL_DAMAGE,
+                    damage=tar_damage,
                 )
                 if isinstance(pool, dict):
                     pool["style"] = "tar"
@@ -1880,7 +1892,12 @@ class RimecrestArbiterBoss(NightBoss):
     """Frozen Peaks Night Boss: mirror-ice sentinel with frost halberd sweep & freezing Frost Breath cone."""
 
     def __init__(self, x, y, hp=None, id=None):
-        from constants import RIMECREST_ARBITER_HP, RIMECREST_ARBITER_SIZE, RIMECREST_ARBITER_SPEED
+        from constants import (
+            RIMECREST_ARBITER_DAMAGE,
+            RIMECREST_ARBITER_HP,
+            RIMECREST_ARBITER_SIZE,
+            RIMECREST_ARBITER_SPEED,
+        )
         initial_hp = hp if hp is not None else RIMECREST_ARBITER_HP
         super().__init__(x, y, hp=initial_hp, id=id)
         self.width = RIMECREST_ARBITER_SIZE
@@ -1889,7 +1906,7 @@ class RimecrestArbiterBoss(NightBoss):
         self.display_name = "The Rimecrest Arbiter"
         self.is_rimecrest_arbiter = True
         self.speed = RIMECREST_ARBITER_SPEED
-        self.damage = 28.0
+        self.damage = float(RIMECREST_ARBITER_DAMAGE) * float(self.damage_multiplier)
         self.wind_up_duration = 0.72
         self.strike_duration = 0.85
         self.recovery_duration = 0.72
@@ -1950,7 +1967,7 @@ class RimecrestArbiterBoss(NightBoss):
         if not self._breath_hit_applied and hasattr(player, "apply_frost_exposure"):
             self._breath_hit_applied = True
             player.apply_frost_exposure(float(RIMECREST_CHILL_HIT_AMOUNT))
-        chill_dmg = float(RIMECREST_ARBITER_BREATH_DPS) * dt
+        chill_dmg = float(RIMECREST_ARBITER_BREATH_DPS) * float(self.damage_multiplier) * dt
         if chill_dmg > 0.0:
             player.take_damage(
                 chill_dmg,
