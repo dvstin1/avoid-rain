@@ -4813,29 +4813,43 @@ class Renderer:
         is_boss_actor = bool(getattr(actor, "is_miniboss", False)) or isinstance(actor, Boss)
 
         # --- Boss Attack Hitbox / Warning Telegraph Overlay ---
+        has_telegraph = hasattr(actor, 'get_attack_polygon') or hasattr(actor, 'get_attack_hitbox')
         if (
             packet["base"] in ("WIND_UP", "STRIKE")
-            and hasattr(actor, 'get_attack_hitbox')
-            and not is_slug
-            and not is_bat
-            and not is_slug_boss
-            and not is_sentry
+            and has_telegraph
+            and not (is_slug or is_bat or is_slug_boss or is_sentry)
         ):
-            hb = actor.get_attack_hitbox()
-            sx = hb[0] - ox
-            sy = hb[1] - oy
-            
-            s = pygame.Surface((hb[2], hb[3]), pygame.SRCALPHA)
             if packet["base"] == "WIND_UP":
                 # Subtle flashing desaturated grey warning zone (no border)
                 pulse = (math.sin(time.time() * 15) + 1) / 2
                 alpha = int(15 + pulse * 25)
-                s.fill((220, 220, 220, alpha))
-                self.screen.blit(s, (sx, sy))
-            elif packet["base"] == "STRIKE":
+            else:
                 # Subtle desaturated grey active damage zone (no border)
-                s.fill((220, 220, 220, 45))
-                self.screen.blit(s, (sx, sy))
+                alpha = 45
+            telegraph_rgba = (220, 220, 220, alpha)
+
+            if hasattr(actor, 'get_attack_polygon'):
+                poly_world = actor.get_attack_polygon()
+                if poly_world and len(poly_world) >= 3:
+                    screen_pts = [(px - ox, py - oy) for px, py in poly_world]
+                    xs = [pt[0] for pt in screen_pts]
+                    ys = [pt[1] for pt in screen_pts]
+                    min_x = int(math.floor(min(xs)))
+                    min_y = int(math.floor(min(ys)))
+                    surf_w = max(1, int(math.ceil(max(xs))) - min_x + 1)
+                    surf_h = max(1, int(math.ceil(max(ys))) - min_y + 1)
+                    local_pts = [(pt[0] - min_x, pt[1] - min_y) for pt in screen_pts]
+                    s = pygame.Surface((surf_w, surf_h), pygame.SRCALPHA)
+                    pygame.draw.polygon(s, telegraph_rgba, local_pts)
+                    self.screen.blit(s, (min_x, min_y))
+            else:
+                hb = actor.get_attack_hitbox()
+                if hb[2] > 0 and hb[3] > 0:
+                    sx = hb[0] - ox
+                    sy = hb[1] - oy
+                    s = pygame.Surface((hb[2], hb[3]), pygame.SRCALPHA)
+                    s.fill(telegraph_rgba)
+                    self.screen.blit(s, (sx, sy))
 
         # --- SPRITE RESOLUTION ---
         sprite = None

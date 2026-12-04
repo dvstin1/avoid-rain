@@ -9,9 +9,49 @@ Inherits from Actor for the Stanza patrol system.
 
 import math
 import random
-from constants import TILE_SIZE
+from constants import (
+    BOSS_SWING_CENTER_OFFSET,
+    BOSS_SWING_LENGTH,
+    BOSS_SWING_WIDTH,
+    BOSS_THRUST_CENTER_OFFSET,
+    BOSS_THRUST_LENGTH,
+    BOSS_THRUST_WIDTH,
+    PLAYER_HEIGHT,
+    PLAYER_WIDTH,
+    TILE_SIZE,
+)
 from engine.physics import check_aabb_collision, resolve_wall_collision
 from engine.actor import Actor, ActorState
+
+
+def _oriented_box_overlaps_aabb(box_cx, box_cy, ux, uy, half_len, half_wid, rect_tuple) -> bool:
+    """Return True if a 2D oriented bounding box overlaps an axis-aligned rectangle (2D SAT)."""
+    rx, ry, rw, rh = rect_tuple
+    if rw <= 0.0 or rh <= 0.0 or half_len <= 0.0 or half_wid <= 0.0:
+        return False
+
+    mag = math.hypot(ux, uy)
+    ux, uy = (ux / mag, uy / mag) if mag > 1e-6 else (1.0, 0.0)
+
+    rhx = rw * 0.5
+    rhy = rh * 0.5
+    dx = (rx + rhx) - box_cx
+    dy = (ry + rhy) - box_cy
+
+    # 1. World X axis (1, 0)
+    if abs(dx) >= abs(ux) * half_len + abs(uy) * half_wid + rhx:
+        return False
+    # 2. World Y axis (0, 1)
+    if abs(dy) >= abs(uy) * half_len + abs(ux) * half_wid + rhy:
+        return False
+    # 3. Oriented primary axis (ux, uy)
+    if abs(dx * ux + dy * uy) >= half_len + abs(ux) * rhx + abs(uy) * rhy:
+        return False
+    # 4. Oriented perpendicular axis (-uy, ux)
+    if abs(-dx * uy + dy * ux) >= half_wid + abs(uy) * rhx + abs(ux) * rhy:
+        return False
+
+    return True
 
 class Enemy(Actor):
     """Base class for all enemy types."""
@@ -79,20 +119,79 @@ class Enemy(Actor):
         else:
             self.is_empowered = bool(empowered)
 
+    @staticmethod
+    def _collect_potential_victims(state):
+        """Return list of (victim_type, victim_id, victim_obj_or_rect) for local and remote players."""
+        potential_victims = []
+        if state.player and getattr(state, "active_respite", None) is None:
+            potential_victims.append(("local", None, state.player))
+
+        remote_data = getattr(state.network_manager, 'remote_players', {})
+        for addr, p_data in remote_data.items():
+            victim_rect = (p_data["x"], p_data["y"], PLAYER_WIDTH, PLAYER_HEIGHT)
+            potential_victims.append(("remote", addr, victim_rect))
+        return potential_victims
+
+    def _apply_melee_hit_to_victim(self, state, v_type, v_id, v_obj):
+        """Resolve parry, local damage (+ BIND), or remote Scholar mitigated damage for a collided victim."""
+        if v_type == "local":
+            # Local Player Parry Check
+            if self.is_parryable and v_obj.is_parry_active():
+                self._handle_parry(state)
+                return True
+
+            # Local Damage
+            try:
+                try:
+                    v_obj.take_damage(
+                        self.damage,
+                        audio_manager=getattr(state, 'audio_manager', None),
+                        game_state=state,
+                    )
+                except TypeError:
+                    v_obj.take_damage(
+                        self.damage,
+                        audio_manager=getattr(state, 'audio_manager', None),
+                    )
+
+                # Phase 4: Status Effects (BIND)
+                if self.attack_type == "BIND" and hasattr(v_obj, 'bind_timer'):
+                    from constants import BIND_DURATION
+                    v_obj.bind_timer = BIND_DURATION
+
+                return True
+            except Exception:  # pylint: disable=broad-exception-caught
+                return False
+
+        # Remote Player Damage (Host authoritative view)
+        if v_id in state.network_manager.remote_players:
+            from constants import BINDER_MAX_DAMAGE_MITIGATION
+            p_data = state.network_manager.remote_players[v_id]
+            get_cached = getattr(state, "_get_cached_client_state", None)
+            cached = (
+                get_cached(v_id, p_data.get("identity"))
+                if callable(get_cached)
+                else {}
+            )
+            s_mods = cached.get("script_modifiers") if isinstance(cached, dict) else None
+            if not isinstance(s_mods, dict):
+                s_mods = p_data.get("script_modifiers", {})
+            mit = 0.0
+            if isinstance(s_mods, dict):
+                mit = min(
+                    BINDER_MAX_DAMAGE_MITIGATION,
+                    max(0.0, float(s_mods.get("damage_mitigation", 0.0))),
+                )
+            p_data["hp"] = max(0.0, p_data["hp"] - self.damage * (1.0 - mit))
+            return True
+        return False
+
     def attempt_damage_player(self, state):
         """Apply damage on contact during STRIKE frames, handling parries for all players."""
         if self.is_summoning_or_dormant():
             return False
-        # 1. Identify all potential victims (Local + Remote); skip resting local player in Respite UI
-        potential_victims = []
-        if state.player and getattr(state, "active_respite", None) is None:
-            potential_victims.append(("local", None, state.player))
-        
-        remote_data = getattr(state.network_manager, 'remote_players', {})
-        for addr, p_data in remote_data.items():
-            victim_rect = (p_data["x"], p_data["y"], 40, 40) # Standard Player size
-            potential_victims.append(("remote", addr, victim_rect))
 
+        potential_victims = self._collect_potential_victims(state)
         body_rect = self.get_rect()
         if hasattr(self, 'get_attack_hitbox'):
             source_rect = self.get_attack_hitbox()
@@ -101,58 +200,9 @@ class Enemy(Actor):
 
         for v_type, v_id, v_obj in potential_victims:
             v_rect = v_obj if v_type == "remote" else v_obj.rect
-
             if check_aabb_collision(source_rect, v_rect) or check_aabb_collision(body_rect, v_rect):
-                if v_type == "local":
-                    # Local Player Parry Check
-                    if self.is_parryable and v_obj.is_parry_active():
-                        self._handle_parry(state)
-                        return True
-                    
-                    # Local Damage
-                    try:
-                        try:
-                            v_obj.take_damage(
-                                self.damage,
-                                audio_manager=getattr(state, 'audio_manager', None),
-                                game_state=state,
-                            )
-                        except TypeError:
-                            v_obj.take_damage(
-                                self.damage,
-                                audio_manager=getattr(state, 'audio_manager', None),
-                            )
-                        
-                        # Phase 4: Status Effects (BIND)
-                        if self.attack_type == "BIND" and hasattr(v_obj, 'bind_timer'):
-                            from constants import BIND_DURATION
-                            v_obj.bind_timer = BIND_DURATION
-
-                        return True
-                    except Exception:  # pylint: disable=broad-exception-caught
-                        pass
-                else:
-                    # Remote Player Damage (Host authoritative view)
-                    if v_id in state.network_manager.remote_players:
-                        from constants import BINDER_MAX_DAMAGE_MITIGATION
-                        p_data = state.network_manager.remote_players[v_id]
-                        get_cached = getattr(state, "_get_cached_client_state", None)
-                        cached = (
-                            get_cached(v_id, p_data.get("identity"))
-                            if callable(get_cached)
-                            else {}
-                        )
-                        s_mods = cached.get("script_modifiers") if isinstance(cached, dict) else None
-                        if not isinstance(s_mods, dict):
-                            s_mods = p_data.get("script_modifiers", {})
-                        mit = 0.0
-                        if isinstance(s_mods, dict):
-                            mit = min(
-                                BINDER_MAX_DAMAGE_MITIGATION,
-                                max(0.0, float(s_mods.get("damage_mitigation", 0.0))),
-                            )
-                        p_data["hp"] = max(0.0, p_data["hp"] - self.damage * (1.0 - mit))
-                        return True
+                if self._apply_melee_hit_to_victim(state, v_type, v_id, v_obj):
+                    return True
         return False
 
     def _handle_parry(self, state):
@@ -617,45 +667,78 @@ class Boss(Enemy):
             new_cx, new_cy = self.get_center()
             self._fire_ink_bolt(new_cx, new_cy, target_cx, target_cy, state)
 
-    def get_attack_hitbox(self):
-        """Calculate the boss's current strike hitbox based on position, size, facing direction, and attack type."""
-        cx = self.x + self.width / 2
-        cy = self.y + self.height / 2
+    def get_attack_oriented_box(self) -> tuple[float, float, float, float, float, float]:
+        """Return 360-degree oriented melee box (box_cx, box_cy, ux, uy, half_len, half_wid)."""
         fx, fy = self.facing
-        
-        # Base offset is proportional to size
-        base_offset = max(self.width, self.height) / 2
-        
+        mag = math.hypot(fx, fy)
+        if mag > 1e-6:
+            ux, uy = fx / mag, fy / mag
+        else:
+            ux, uy = 1.0, 0.0
+
+        cx = self.x + self.width / 2.0
+        cy = self.y + self.height / 2.0
+        base_offset = max(self.width, self.height) / 2.0
+
         if self.attack_type == "THRUST":
-            # Long, narrow thrust
-            length = 100.0
-            thickness = 30.0
-            offset = base_offset + 10.0
-            
-            if abs(fx) > abs(fy): # Horizontal
-                w, h = length, thickness
-                x = cx + offset if fx > 0 else cx - offset - w
-                y = cy - h / 2
-            else: # Vertical
-                w, h = thickness, length
-                x = cx - w / 2
-                y = cy + offset if fy > 0 else cy - offset - h
-        else: # SWING or default
-            # Wide, shorter swing
-            length = 50.0
-            thickness = 120.0
-            offset = base_offset + 5.0
-            
-            if abs(fx) > abs(fy): # Horizontal swing (covers height)
-                w, h = length, thickness
-                x = cx + offset if fx > 0 else cx - offset - w
-                y = cy - h / 2
-            else: # Vertical swing (covers width)
-                w, h = thickness, length
-                x = cx - w / 2
-                y = cy + offset if fy > 0 else cy - offset - h
-                
-        return (x, y, w, h)
+            half_len = BOSS_THRUST_LENGTH / 2.0
+            half_wid = BOSS_THRUST_WIDTH / 2.0
+            center_dist = base_offset + BOSS_THRUST_CENTER_OFFSET
+        else:
+            half_len = BOSS_SWING_LENGTH / 2.0
+            half_wid = BOSS_SWING_WIDTH / 2.0
+            center_dist = base_offset + BOSS_SWING_CENTER_OFFSET
+
+        box_cx = cx + ux * center_dist
+        box_cy = cy + uy * center_dist
+        return (box_cx, box_cy, ux, uy, half_len, half_wid)
+
+    def get_attack_polygon(self) -> list[tuple[float, float]]:
+        """Return the 4 world-space corner points of the boss's 360-degree melee box in perimeter order."""
+        if type(self).get_attack_hitbox is not Boss.get_attack_hitbox:
+            hx, hy, hw, hh = self.get_attack_hitbox()
+            if hw <= 0.0 or hh <= 0.0:
+                return []
+            return [(hx, hy), (hx + hw, hy), (hx + hw, hy + hh), (hx, hy + hh)]
+
+        box_cx, box_cy, ux, uy, half_len, half_wid = self.get_attack_oriented_box()
+        px, py = -uy, ux
+        return [
+            (box_cx - ux * half_len - px * half_wid, box_cy - uy * half_len - py * half_wid),
+            (box_cx + ux * half_len - px * half_wid, box_cy + uy * half_len - py * half_wid),
+            (box_cx + ux * half_len + px * half_wid, box_cy + uy * half_len + py * half_wid),
+            (box_cx - ux * half_len + px * half_wid, box_cy - uy * half_len + py * half_wid),
+        ]
+
+    def get_attack_hitbox(self):
+        """Return the exact axis-aligned bounding box enclosing the boss's 360-degree attack polygon."""
+        poly = self.get_attack_polygon()
+        if not poly:
+            return self.get_rect()
+        xs = [pt[0] for pt in poly]
+        ys = [pt[1] for pt in poly]
+        min_x = min(xs)
+        min_y = min(ys)
+        return (min_x, min_y, max(xs) - min_x, max(ys) - min_y)
+
+    def attempt_damage_player(self, state):
+        """Apply melee damage using exact 360-degree OBB-vs-AABB SAT collision during STRIKE frames."""
+        if self.is_summoning_or_dormant():
+            return False
+        if type(self).get_attack_hitbox is not Boss.get_attack_hitbox:
+            return super().attempt_damage_player(state)
+
+        potential_victims = self._collect_potential_victims(state)
+        body_rect = self.get_rect()
+        oriented_box = self.get_attack_oriented_box() if self.state == ActorState.STRIKE else None
+
+        for v_type, v_id, v_obj in potential_victims:
+            v_rect = v_obj if v_type == "remote" else v_obj.rect
+            strike_hit = oriented_box is not None and _oriented_box_overlaps_aabb(*oriented_box, v_rect)
+            if strike_hit or check_aabb_collision(body_rect, v_rect):
+                if self._apply_melee_hit_to_victim(state, v_type, v_id, v_obj):
+                    return True
+        return False
 
     def _update_wind_up(self, dt, state):
         """Randomize attack type at the start of a wind-up."""
