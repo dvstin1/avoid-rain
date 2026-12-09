@@ -29,8 +29,14 @@ import pygame
 
 from constants import (
     BENCH_VERTICAL_FACINGS,
+    SANCTUARY_FLAVOR_PROP_SPECS,
+    SANCTUARY_WOVEN_RUNNER_X0,
+    SANCTUARY_WOVEN_RUNNER_X1,
+    SANCTUARY_WOVEN_RUNNER_Y0,
+    SANCTUARY_WOVEN_RUNNER_Y1,
     SEGMENT_MINIBOSS_MIN_DIM,
     get_bench_footprint_tiles,
+    get_sanctuary_flavor_prop_footprint_tiles,
     normalize_bench_facing,
 )
 
@@ -451,6 +457,11 @@ def _get_wide_prop_cells(
     """Return all occupied grid cells for a prop symbol anchored at (x, y)."""
     if ch == SYMBOL_BENCH:
         return get_bench_footprint_tiles(x, y, _get_bench_facing(entities, x, y))
+    if ch == SYMBOL_STRUCTURE and entities:
+        meta = entities.get(f"{x},{y}")
+        ptype = meta.get("prop_type") if isinstance(meta, dict) else None
+        if ptype in SANCTUARY_FLAVOR_PROP_SPECS:
+            return get_sanctuary_flavor_prop_footprint_tiles(x, y, ptype)
     if ch in WIDE_SOLID_PROP_SYMBOLS:
         return ((x, y), (x + 1, y))
     if ch in LARGE_SOLID_PROP_SYMBOLS:
@@ -475,6 +486,12 @@ def _get_solid_prop_footprint(
             if cell in (SYMBOL_WALL, SYMBOL_WALL_BORDER):
                 impassable.add((x, y))
             elif cell in solid_props:
+                if cell == SYMBOL_STRUCTURE and entities:
+                    meta = entities.get(f"{x},{y}")
+                    ptype = meta.get("prop_type") if isinstance(meta, dict) else None
+                    spec = SANCTUARY_FLAVOR_PROP_SPECS.get(ptype)
+                    if spec is not None and not spec[2]:
+                        continue
                 for nx_p, ny_p in _get_wide_prop_cells(cell, x, y, entities):
                     if 0 <= nx_p < w and 0 <= ny_p < h:
                         impassable.add((nx_p, ny_p))
@@ -606,9 +623,13 @@ def validate_wide_prop_clearances(
     for y in range(h):
         for x in range(w):
             ch = grid[y][x]
-            if ch not in WIDE_SOLID_PROP_SYMBOLS and ch not in LARGE_SOLID_PROP_SYMBOLS:
-                continue
             cells = _get_wide_prop_cells(ch, x, y, entities)
+            if (
+                ch not in WIDE_SOLID_PROP_SYMBOLS
+                and ch not in LARGE_SOLID_PROP_SYMBOLS
+                and len(cells) <= 1
+            ):
+                continue
             extra_cells = cells[1:]
             oob_or_border = any(px <= 0 or px >= w - 1 or py <= 0 or py >= h - 1 for px, py in cells)
             blocked = oob_or_border or any(grid[py][px] != SYMBOL_FLOOR for px, py in extra_cells)
@@ -620,7 +641,7 @@ def validate_wide_prop_clearances(
             )
             if blocked or overlaps_claimed or crowds_respite:
                 grid[y][x] = SYMBOL_FLOOR
-                if entities is not None and ch == SYMBOL_BENCH:
+                if entities is not None and ch in (SYMBOL_BENCH, SYMBOL_STRUCTURE):
                     entities.pop(f"{x},{y}", None)
                 cleared += 1
             else:
@@ -1912,7 +1933,7 @@ def generate_sanctuary(
         ),
     }
 
-    # 3. East Wing — Cozy Multi-Candle Oak-Floored Scriptorium Hall (x=28..49, y=7..21)
+    # 3. East Wing — Zoned, Lived-In Oak-Floored Scriptorium Hall (x=28..49, y=7..21)
     hall_x, hall_y, hall_w, hall_h = 28, 7, 22, 15
     for y in range(hall_y, hall_y + hall_h):
         for x in range(hall_x, hall_x + hall_w):
@@ -1922,26 +1943,166 @@ def generate_sanctuary(
     # Southern single-tile (40px) centered Scriptorium entrance doorway at x=38, y=21
     grid[hall_y + hall_h - 1][38] = SYMBOL_FLOOR
 
-    # Bookcases ('h', 2x1 horizontal, reserving open right-half floor) along north interior wall
-    for bx, by in ((30, 8), (34, 8), (41, 8), (45, 8)):
+    # Partial interior stone/timber divider walls carving SW Sleeping Quarters & SE Hearth Alcove
+    # SW divider at y=15, x=29..32 (leaving wide 3-tile opening x=33..35 into the nave)
+    for dx in range(29, 33):
+        grid[15][dx] = SYMBOL_WALL
+    # SE divider at y=15, x=45..48 (leaving wide 3-tile opening x=42..44 into the nave)
+    for dx in range(45, 49):
+        grid[15][dx] = SYMBOL_WALL
+
+    # Double-row Heavy Bookcases ('h', 2x1 horizontal, reserving open right-half floor)
+    # Zone 1 (NW Archive): (30, 8), (34, 8), (30, 10)
+    # Zone 2 (NE Bindery): (41, 8), (45, 8), (46, 10)
+    for bx, by in ((30, 8), (34, 8), (30, 10), (41, 8), (45, 8), (46, 10)):
         if bx + 1 < width - 1 and grid[by][bx] == SYMBOL_FLOOR and grid[by][bx + 1] == SYMBOL_FLOOR:
             grid[by][bx] = SYMBOL_BOOKCASE
 
-    # 6 warm candelabras illuminating the Scriptorium hall
-    for lx, ly in ((32, 9), (38, 9), (44, 9), (30, 16), (47, 16), (35, 19)):
+    # 6 warm candelabras illuminating Archive, Bindery, Central Nave, and SW Sleeping Quarters
+    for lx, ly in ((34, 10), (44, 10), (38, 9), (29, 17), (36, 19), (40, 19)):
         grid[ly][lx] = SYMBOL_CANDELABRA
 
-    # Flanking Ink Urns & reading benches inside the Scriptorium (facing north toward the Chronicle interior)
+    # Preserved flanking Ink Urns inside the Scriptorium
     for ux, uy in ((29, 10), (48, 10), (29, 19), (48, 19)):
         grid[uy][ux] = SYMBOL_INK_URN
-    for sx, sy, b_facing in ((31, 19, "north"), (45, 19, "north")):
+
+    # Scriptorium interior reading benches:
+    # - Preserved south-wall north-facing benches at (31, 19) & (45, 19)
+    # - Central Nave inward-facing reading benches at (35, 16) (east) & (41, 16) (west)
+    for sx, sy, b_facing in (
+        (31, 19, "north"),
+        (45, 19, "north"),
+        (35, 16, "east"),
+        (41, 16, "west"),
+    ):
         cells = get_bench_footprint_tiles(sx, sy, b_facing)
         if all(1 <= px < width - 1 and 1 <= py < height - 1 and grid[py][px] == SYMBOL_FLOOR for px, py in cells):
             grid[sy][sx] = SYMBOL_BENCH
             entities[f"{sx},{sy}"] = {"facing": b_facing}
 
+    # Zoned Scriptorium Interior FlavorProps ('T' with registered prop_type & storytelling dialogue)
+    interior_flavor_props = (
+        (
+            32,
+            12,
+            "scriptorium_desk",
+            "Archival Reading Desk",
+            (
+                "Open brass-clasped folios lie weighted beside a dried inkwell and trimmed quills—"
+                "marginalia inked in the Chronicler's sharp hand."
+            ),
+        ),
+        (
+            42,
+            12,
+            "scriptorium_desk",
+            "Bindery Stitching Table",
+            (
+                "Rolled parchment drafts, waxed linen thread, and tarnished brass clasps crowd the oak "
+                "tabletop beside half-sewn signatures."
+            ),
+        ),
+        (
+            29,
+            16,
+            "scholar_cot",
+            "Scholar's Cot",
+            (
+                "A narrow oak cot with a damp wool blanket and mud-caked boots—"
+                "someone slipped out before the last margin closed."
+            ),
+        ),
+        (
+            29,
+            18,
+            "scholar_cot",
+            "Spare Scholar's Cot",
+            (
+                "A patched wool throw lies folded over a lumpy linen pillow, smelling faintly of peat "
+                "smoke and rain-soaked vellum."
+            ),
+        ),
+        (
+            47,
+            16,
+            "hearth_kettle",
+            "Smoldering Hearth",
+            (
+                "A blackened iron kettle simmers over grey ash, keeping bitter herbal broth warm for "
+                "returning Scholars."
+            ),
+        ),
+        (
+            44,
+            17,
+            "provisions_table",
+            "Provisions Table",
+            (
+                "Scratched timber set with clay bowls, a loaf of dark bread, dried herbs, and a pitcher "
+                "of rainwater for quiet intervals between runs."
+            ),
+        ),
+        (
+            29,
+            11,
+            "floor_book_stack",
+            "Leaning Archive Tomes",
+            (
+                "Damp-warped ledgers stacked hip-high against the west wall, their spine labels bleached "
+                "pale by old storms."
+            ),
+        ),
+        (
+            48,
+            11,
+            "floor_book_stack",
+            "Unbound Folio Stack",
+            (
+                "Trimmed signatures and discarded proof sheets wait in leaning towers beside the Bindery "
+                "shelves."
+            ),
+        ),
+        (
+            37,
+            17,
+            "floor_book_stack",
+            "Reference Folio Stack",
+            (
+                "Dog-eared gazetteers and loose margin rubbings piled within arm's reach of The Chronicle."
+            ),
+        ),
+        (
+            39,
+            17,
+            "floor_book_stack",
+            "Annotated Tome Stack",
+            (
+                "Weathered leather volumes bound with twine, bristling with parchment slips marking "
+                "unfinished chapters."
+            ),
+        ),
+        (
+            48,
+            18,
+            "floor_book_stack",
+            "Hearthside Reading Stack",
+            (
+                "A crooked stack of travel journals drying gently beside the hearth's lingering warmth."
+            ),
+        ),
+    )
+    for fx, fy, f_ptype, f_name, f_dlg in interior_flavor_props:
+        f_cells = get_sanctuary_flavor_prop_footprint_tiles(fx, fy, f_ptype)
+        if all(1 <= px < width - 1 and 1 <= py < height - 1 and grid[py][px] == SYMBOL_FLOOR for px, py in f_cells):
+            grid[fy][fx] = SYMBOL_STRUCTURE
+            entities[f"{fx},{fy}"] = {
+                "prop_type": f_ptype,
+                "name": f_name,
+                "dialogue": f_dlg,
+            }
+
     # Core Sanctuary NPCs, Stations, Lore, and Player Start:
-    # - Player start 'P' at (38, 14) with unobstructed open floor immediately west (37, 14)
+    # - Player start 'P' at (38, 14) with unobstructed open floor at (37, 14), (39, 14), and (38, 15)
     spawn_x, spawn_y = 38, 14
     grid[spawn_y][spawn_x] = SYMBOL_PLAYER
 
@@ -2060,8 +2221,13 @@ def generate_sanctuary(
     wide_prop_reserved: Set[Tuple[int, int]] = set()
     for y in range(height):
         for x in range(width):
-            if grid[y][x] in WIDE_SOLID_PROP_SYMBOLS or grid[y][x] in LARGE_SOLID_PROP_SYMBOLS:
-                for px, py in _get_wide_prop_cells(grid[y][x], x, y, entities):
+            cells = _get_wide_prop_cells(grid[y][x], x, y, entities)
+            if (
+                grid[y][x] in WIDE_SOLID_PROP_SYMBOLS
+                or grid[y][x] in LARGE_SOLID_PROP_SYMBOLS
+                or len(cells) > 1
+            ):
+                for px, py in cells:
                     if 0 <= px < width and 0 <= py < height:
                         wide_prop_reserved.add((px, py))
     reserved_clear: Set[Tuple[int, int]] = set(dirt_set) | pond_set | wide_prop_reserved
@@ -2124,6 +2290,11 @@ def generate_sanctuary(
     mandatory = [
         (spawn_x, spawn_y),
         (spawn_x - 1, spawn_y),
+        (spawn_x + 1, spawn_y),
+        (spawn_x, spawn_y + 1),
+        (44, 12),
+        (30, 16),
+        (46, 16),
         (38, 21),
         (21, 24),
         (21, 10),
@@ -2136,6 +2307,15 @@ def generate_sanctuary(
     zones = {
         "wood_floor": [
             {"name": "scriptorium_interior", "x": hall_x + 1, "y": hall_y + 1, "w": hall_w - 2, "h": hall_h - 2},
+        ],
+        "woven_runner": [
+            {
+                "name": "scriptorium_nave_runner",
+                "x": SANCTUARY_WOVEN_RUNNER_X0,
+                "y": SANCTUARY_WOVEN_RUNNER_Y0,
+                "w": SANCTUARY_WOVEN_RUNNER_X1 - SANCTUARY_WOVEN_RUNNER_X0 + 1,
+                "h": SANCTUARY_WOVEN_RUNNER_Y1 - SANCTUARY_WOVEN_RUNNER_Y0 + 1,
+            },
         ],
         "dirt_path": dirt_rects,
         "pond_water": pond_tiles,

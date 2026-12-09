@@ -52,17 +52,17 @@
     "#...#####.K.T.K.........K..............................#",
     "#...#####...................######################...G.#",
     "#...##T##...................#.h...h......h...h...#..g..#",
-    "#...........................#...l.....l.....l....#...T.#",
-    "#.........................B.#d..................d#.....#",
-    "#.........................B.#....................#.....#",
-    "#..B........................#..1............2....#.B...#",
+    "#...........................#.........l..........#...T.#",
+    "#.........................B.#dh...l.........l.h.d#.....#",
+    "#.........................B.#T..................T#.....#",
+    "#..B........................#..1T.........T.2....#.B...#",
     "#.T.g......K................#.....C..............#.B...#",
     "#...g...........T...........#..L......P...F...4..#...G.#",
-    "#...........................#...............&....#.....#",
-    "#.....g..gg....K............#.l.......W........l.#.....#",
-    "#..g..K...G.G..g.g.K........#..............3.....#...T.#",
-    "#..........g................#....................#...g.#",
-    "#.T.g......g.G.g.G.g........#d.S...l.........S..d#.....#",
+    "#...........................#####...........&#####.....#",
+    "#.....g..gg....K............#T.....S..W..S.....T.#.....#",
+    "#..g..K...G.G..g.g.K........#l.......T.T...3T....#...T.#",
+    "#..........g................#T..................T#...g.#",
+    "#.T.g......g.G.g.G.g........#d.S....l...l....S..d#.....#",
     "#......G..g......g..........#....................#.....#",
     "#....g.gG..............S....##########.###########...G.#",
     "#........v....v.....................................G..#",
@@ -100,6 +100,67 @@
     },
     "45,19": {
       "facing": "north"
+    },
+    "35,16": {
+      "facing": "east"
+    },
+    "41,16": {
+      "facing": "west"
+    },
+    "32,12": {
+      "prop_type": "scriptorium_desk",
+      "name": "Archival Reading Desk",
+      "dialogue": "Open brass-clasped folios lie weighted beside a dried inkwell and trimmed quills\u2014marginalia inked in the Chronicler's sharp hand."
+    },
+    "42,12": {
+      "prop_type": "scriptorium_desk",
+      "name": "Bindery Stitching Table",
+      "dialogue": "Rolled parchment drafts, waxed linen thread, and tarnished brass clasps crowd the oak tabletop beside half-sewn signatures."
+    },
+    "29,16": {
+      "prop_type": "scholar_cot",
+      "name": "Scholar's Cot",
+      "dialogue": "A narrow oak cot with a damp wool blanket and mud-caked boots\u2014someone slipped out before the last margin closed."
+    },
+    "29,18": {
+      "prop_type": "scholar_cot",
+      "name": "Spare Scholar's Cot",
+      "dialogue": "A patched wool throw lies folded over a lumpy linen pillow, smelling faintly of peat smoke and rain-soaked vellum."
+    },
+    "47,16": {
+      "prop_type": "hearth_kettle",
+      "name": "Smoldering Hearth",
+      "dialogue": "A blackened iron kettle simmers over grey ash, keeping bitter herbal broth warm for returning Scholars."
+    },
+    "44,17": {
+      "prop_type": "provisions_table",
+      "name": "Provisions Table",
+      "dialogue": "Scratched timber set with clay bowls, a loaf of dark bread, dried herbs, and a pitcher of rainwater for quiet intervals between runs."
+    },
+    "29,11": {
+      "prop_type": "floor_book_stack",
+      "name": "Leaning Archive Tomes",
+      "dialogue": "Damp-warped ledgers stacked hip-high against the west wall, their spine labels bleached pale by old storms."
+    },
+    "48,11": {
+      "prop_type": "floor_book_stack",
+      "name": "Unbound Folio Stack",
+      "dialogue": "Trimmed signatures and discarded proof sheets wait in leaning towers beside the Bindery shelves."
+    },
+    "37,17": {
+      "prop_type": "floor_book_stack",
+      "name": "Reference Folio Stack",
+      "dialogue": "Dog-eared gazetteers and loose margin rubbings piled within arm's reach of The Chronicle."
+    },
+    "39,17": {
+      "prop_type": "floor_book_stack",
+      "name": "Annotated Tome Stack",
+      "dialogue": "Weathered leather volumes bound with twine, bristling with parchment slips marking unfinished chapters."
+    },
+    "48,18": {
+      "prop_type": "floor_book_stack",
+      "name": "Hearthside Reading Stack",
+      "dialogue": "A crooked stack of travel journals drying gently beside the hearth's lingering warmth."
     },
     "38,16": {
       "target": "macro_world",
@@ -2950,6 +3011,38 @@
           8
         ],
         [
+          29,
+          15
+        ],
+        [
+          30,
+          15
+        ],
+        [
+          31,
+          15
+        ],
+        [
+          32,
+          15
+        ],
+        [
+          45,
+          15
+        ],
+        [
+          46,
+          15
+        ],
+        [
+          47,
+          15
+        ],
+        [
+          48,
+          15
+        ],
+        [
           28,
           21
         ],
@@ -4156,15 +4249,7 @@
           9
         ],
         [
-          32,
-          10
-        ],
-        [
           38,
-          10
-        ],
-        [
-          44,
           10
         ],
         [
@@ -4180,6 +4265,22 @@
           11
         ],
         [
+          30,
+          11
+        ],
+        [
+          34,
+          11
+        ],
+        [
+          44,
+          11
+        ],
+        [
+          46,
+          11
+        ],
+        [
           48,
           11
         ],
@@ -4188,7 +4289,23 @@
           12
         ],
         [
+          29,
+          12
+        ],
+        [
+          48,
+          12
+        ],
+        [
           3,
+          13
+        ],
+        [
+          32,
+          13
+        ],
+        [
+          42,
           13
         ],
         [
@@ -4212,11 +4329,51 @@
           15
         ],
         [
+          29,
+          16
+        ],
+        [
+          30,
+          16
+        ],
+        [
+          31,
+          16
+        ],
+        [
+          32,
+          16
+        ],
+        [
+          45,
+          16
+        ],
+        [
+          46,
+          16
+        ],
+        [
+          47,
+          16
+        ],
+        [
+          48,
+          16
+        ],
+        [
           15,
           17
         ],
         [
-          30,
+          29,
+          17
+        ],
+        [
+          35,
+          17
+        ],
+        [
+          41,
           17
         ],
         [
@@ -4232,8 +4389,32 @@
           18
         ],
         [
+          29,
+          18
+        ],
+        [
+          37,
+          18
+        ],
+        [
+          39,
+          18
+        ],
+        [
+          44,
+          18
+        ],
+        [
           53,
           18
+        ],
+        [
+          29,
+          19
+        ],
+        [
+          48,
+          19
         ],
         [
           2,
@@ -4248,7 +4429,11 @@
           20
         ],
         [
-          35,
+          36,
+          20
+        ],
+        [
+          40,
           20
         ],
         [
@@ -4598,15 +4783,7 @@
           9
         ],
         [
-          33,
-          9
-        ],
-        [
           39,
-          9
-        ],
-        [
-          45,
           9
         ],
         [
@@ -4634,6 +4811,22 @@
           10
         ],
         [
+          31,
+          10
+        ],
+        [
+          35,
+          10
+        ],
+        [
+          45,
+          10
+        ],
+        [
+          47,
+          10
+        ],
+        [
           50,
           10
         ],
@@ -4650,6 +4843,10 @@
           11
         ],
         [
+          30,
+          11
+        ],
+        [
           50,
           11
         ],
@@ -4663,6 +4860,14 @@
         ],
         [
           29,
+          12
+        ],
+        [
+          33,
+          12
+        ],
+        [
+          43,
           12
         ],
         [
@@ -4718,7 +4923,7 @@
           15
         ],
         [
-          29,
+          33,
           15
         ],
         [
@@ -4738,7 +4943,15 @@
           16
         ],
         [
-          31,
+          30,
+          16
+        ],
+        [
+          36,
+          16
+        ],
+        [
+          42,
           16
         ],
         [
@@ -4766,6 +4979,22 @@
           17
         ],
         [
+          30,
+          17
+        ],
+        [
+          38,
+          17
+        ],
+        [
+          40,
+          17
+        ],
+        [
+          45,
+          17
+        ],
+        [
           50,
           17
         ],
@@ -4779,6 +5008,10 @@
         ],
         [
           29,
+          18
+        ],
+        [
+          30,
           18
         ],
         [
@@ -4806,7 +5039,11 @@
           19
         ],
         [
-          36,
+          37,
+          19
+        ],
+        [
+          41,
           19
         ],
         [
@@ -5092,15 +5329,7 @@
           9
         ],
         [
-          33,
-          10
-        ],
-        [
           39,
-          10
-        ],
-        [
-          45,
           10
         ],
         [
@@ -5108,7 +5337,19 @@
           10
         ],
         [
-          30,
+          31,
+          11
+        ],
+        [
+          35,
+          11
+        ],
+        [
+          45,
+          11
+        ],
+        [
+          47,
           11
         ],
         [
@@ -5116,7 +5357,19 @@
           12
         ],
         [
+          30,
+          12
+        ],
+        [
           4,
+          13
+        ],
+        [
+          33,
+          13
+        ],
+        [
+          43,
           13
         ],
         [
@@ -5136,11 +5389,19 @@
           15
         ],
         [
+          33,
+          16
+        ],
+        [
           16,
           17
         ],
         [
-          31,
+          36,
+          17
+        ],
+        [
+          42,
           17
         ],
         [
@@ -5153,6 +5414,18 @@
         ],
         [
           20,
+          18
+        ],
+        [
+          38,
+          18
+        ],
+        [
+          40,
+          18
+        ],
+        [
+          45,
           18
         ],
         [
@@ -5172,7 +5445,11 @@
           20
         ],
         [
-          36,
+          37,
+          20
+        ],
+        [
+          41,
           20
         ],
         [
@@ -5301,6 +5578,15 @@
         "y": 8,
         "w": 20,
         "h": 13
+      }
+    ],
+    "woven_runner": [
+      {
+        "name": "scriptorium_nave_runner",
+        "x": 37,
+        "y": 13,
+        "w": 3,
+        "h": 8
       }
     ],
     "dirt_path": [

@@ -2144,6 +2144,61 @@ def get_bench_footprint_tiles(x: int, y: int, facing: str = BENCH_DEFAULT_FACING
     return ((x, y), (x + 1, y))
 
 
+# Sanctuary Scriptorium Interior FlavorProp Specifications & Woven Runner Bounds
+# Maps prop_type -> (width_px, height_px, is_solid)
+SANCTUARY_FLAVOR_PROP_SPECS = {
+    "scholar_cot": (TILE_SIZE, TILE_SIZE, True),
+    "hearth_kettle": (TILE_SIZE * 2, TILE_SIZE, True),
+    "provisions_table": (TILE_SIZE * 2, TILE_SIZE, True),
+    "scriptorium_desk": (TILE_SIZE * 2, TILE_SIZE, True),
+    "floor_book_stack": (TILE_SIZE, TILE_SIZE, False),
+}
+SANCTUARY_FLAVOR_PROP_CACHE_KEYS = {
+    "scholar_cot": "SanctuaryScholarCot",
+    "hearth_kettle": "SanctuaryHearthKettle",
+    "provisions_table": "SanctuaryProvisionsTable",
+    "scriptorium_desk": "SanctuaryScriptoriumDesk",
+    "floor_book_stack": "SanctuaryFloorBookStack",
+}
+SANCTUARY_FLAVOR_PROP_DEFAULTS = {
+    "scholar_cot": (
+        "Scholar's Cot",
+        "A narrow oak cot with a patched, damp wool blanket and worn boots tucked at the foot.",
+    ),
+    "hearth_kettle": (
+        "Smoldering Hearth",
+        "A blackened iron kettle simmers over grey ash, keeping bitter herbal broth warm for returning Scholars.",
+    ),
+    "provisions_table": (
+        "Provisions Table",
+        "Scratched timber set with clay bowls, a loaf of dark bread, dried herbs, and a pitcher of water.",
+    ),
+    "scriptorium_desk": (
+        "Scriptorium Desk",
+        "An aged oak reading table piled with open brass-clasped folios, inkwells, quills, and rolled scrolls.",
+    ),
+    "floor_book_stack": (
+        "Stack of Weathered Tomes",
+        "Tall leaning stacks of weathered leather tomes and loose margin pages resting on the floorboards.",
+    ),
+}
+SANCTUARY_WOVEN_RUNNER_X0 = 37
+SANCTUARY_WOVEN_RUNNER_X1 = 39
+SANCTUARY_WOVEN_RUNNER_Y0 = 13
+SANCTUARY_WOVEN_RUNNER_Y1 = 20
+
+
+def get_sanctuary_flavor_prop_footprint_tiles(x: int, y: int, prop_type: str) -> tuple:
+    """Return all occupied grid tile coordinates for a Sanctuary FlavorProp anchored at (x, y)."""
+    spec = SANCTUARY_FLAVOR_PROP_SPECS.get(prop_type)
+    if not spec:
+        return ((x, y),)
+    w_px, h_px, _is_solid = spec
+    cols = max(1, int(w_px) // TILE_SIZE)
+    rows = max(1, int(h_px) // TILE_SIZE)
+    return tuple((x + dx, y + dy) for dy in range(rows) for dx in range(cols))
+
+
 # Enhanced Death Sequence (Text Bleaching — Section 8)
 DEATH_BLEACH_DURATION = DEATH_SCREEN_DURATION
 DEATH_BLEACH_SATURATION_END = 0.72          # Normalized progress where color desaturation completes

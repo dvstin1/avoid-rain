@@ -1247,6 +1247,7 @@ class LevelLoader:
 
                 elif char == 'T':
                     # Static Obstacle / Tree / Sanctuary prop_type override (in-place, no duplicates)
+                    from constants import SANCTUARY_FLAVOR_PROP_DEFAULTS, SANCTUARY_FLAVOR_PROP_SPECS
                     edata = entity_data.get((x, y), {})
                     ptype = edata.get("prop_type") if isinstance(edata, dict) else None
                     if ptype in ("locked_shed_door", "mossy_gravestone"):
@@ -1263,6 +1264,20 @@ class LevelLoader:
                             dialogue_text=edata.get("dialogue", default_dlg),
                             prop_type=ptype,
                             is_solid=True,
+                        )
+                        interactables.append(prop_obj)
+                    elif ptype in SANCTUARY_FLAVOR_PROP_SPECS:
+                        prop_w, prop_h, prop_solid = SANCTUARY_FLAVOR_PROP_SPECS[ptype]
+                        default_name, default_dlg = SANCTUARY_FLAVOR_PROP_DEFAULTS.get(
+                            ptype, (ptype.replace("_", " ").title(), "Weathered Scriptorium furnishing.")
+                        )
+                        prop_obj = FlavorProp(
+                            pos,
+                            (prop_w, prop_h),
+                            name=edata.get("name", default_name),
+                            dialogue_text=edata.get("dialogue", default_dlg),
+                            prop_type=ptype,
+                            is_solid=bool(prop_solid),
                         )
                         interactables.append(prop_obj)
                     else:
@@ -1709,7 +1724,7 @@ class World:
             return
         self._zone_cache_id = sig
         tile_sets = {}
-        for z_name in ("pond_water", "wood_floor", "dirt_path", "roof_zones"):
+        for z_name in ("pond_water", "wood_floor", "dirt_path", "roof_zones", "woven_runner"):
             coords = set()
             for entry in zones.get(z_name, ()):
                 if isinstance(entry, dict) and all(k in entry for k in ("x", "y", "w", "h")):
@@ -1738,6 +1753,25 @@ class World:
             if pt in self._zone_tile_sets.get(z_name, ()):
                 return z_name
         return None
+
+    def is_on_sanctuary_woven_runner(self, tx, ty):
+        """Return True if Sanctuary oak wood_floor tile (tx, ty) lies on the Scriptorium woven runner."""
+        if self.get_sanctuary_zone_type(tx, ty) != "wood_floor":
+            return False
+        self._ensure_zone_index()
+        runner_set = self._zone_tile_sets.get("woven_runner")
+        if runner_set:
+            return (int(tx), int(ty)) in runner_set
+        from constants import (
+            SANCTUARY_WOVEN_RUNNER_X0,
+            SANCTUARY_WOVEN_RUNNER_X1,
+            SANCTUARY_WOVEN_RUNNER_Y0,
+            SANCTUARY_WOVEN_RUNNER_Y1,
+        )
+        return (
+            SANCTUARY_WOVEN_RUNNER_X0 <= int(tx) <= SANCTUARY_WOVEN_RUNNER_X1
+            and SANCTUARY_WOVEN_RUNNER_Y0 <= int(ty) <= SANCTUARY_WOVEN_RUNNER_Y1
+        )
 
     def is_in_sanctuary_pond(self, rect):
         """Return True if rect overlaps any tile in sanctuary_zones['pond_water']."""

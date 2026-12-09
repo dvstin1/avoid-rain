@@ -1356,6 +1356,316 @@ class Renderer:
             pygame.draw.circle(pillar, (88, 178, 96), (12, 12), 4)
             self.prop_cache["AqueductPillar"] = pillar.convert_alpha() if display_init else pillar
 
+        self._generate_sanctuary_interior_prop_cache(display_init)
+
+    @staticmethod
+    def _build_sanctuary_scholar_cot_surface(ts):
+        """Build procedural 40x40 pixel-art surface for the narrow weathered Scholar's Cot."""
+        surf = pygame.Surface((ts, ts), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (14, 10, 8, 110), (4, 31, 32, 8))
+        # Aged oak frame, corner posts, headboard, and footboard
+        pygame.draw.rect(surf, (30, 20, 14), (6, 3, 28, 33), border_radius=2)
+        pygame.draw.rect(surf, (58, 40, 27), (7, 4, 26, 31), border_radius=1)
+        pygame.draw.rect(surf, (74, 52, 36), (7, 4, 26, 4))
+        pygame.draw.rect(surf, (44, 30, 20), (7, 31, 26, 4))
+        for px, py in ((6, 3), (31, 3), (6, 32), (31, 32)):
+            pygame.draw.rect(surf, (84, 60, 42), (px, py, 3, 4))
+        # Lumpy damp-linen pillow at head
+        pygame.draw.rect(surf, (112, 104, 88), (10, 9, 20, 7), border_radius=2)
+        pygame.draw.rect(surf, (142, 134, 116), (11, 9, 18, 5), border_radius=2)
+        pygame.draw.line(surf, (96, 88, 74), (15, 11), (22, 13), 1)
+        # Patched, damp muted-wool blanket
+        pygame.draw.rect(surf, (70, 58, 52), (9, 15, 22, 16), border_radius=1)
+        pygame.draw.rect(surf, (86, 72, 64), (9, 15, 22, 3))
+        pygame.draw.rect(surf, (56, 46, 42), (18, 21, 9, 7))
+        for sx_p in (19, 22, 25):
+            surf.set_at((sx_p, 21), (108, 96, 82, 220))
+            surf.set_at((sx_p, 27), (108, 96, 82, 220))
+        pygame.draw.rect(surf, (52, 44, 42), (9, 28, 22, 3))
+        # Worn mud-spattered boots tucked at foot of cot
+        pygame.draw.rect(surf, (24, 17, 13), (11, 34, 6, 5), border_radius=1)
+        pygame.draw.rect(surf, (48, 34, 24), (12, 34, 4, 4))
+        pygame.draw.rect(surf, (24, 17, 13), (22, 34, 6, 5), border_radius=1)
+        pygame.draw.rect(surf, (48, 34, 24), (23, 34, 4, 4))
+        surf.set_at((13, 37), (74, 58, 42, 255))
+        surf.set_at((25, 37), (74, 58, 42, 255))
+        return surf
+
+    @staticmethod
+    def _build_sanctuary_hearth_kettle_surface(ts):
+        """Build procedural 80x40 pixel-art surface for the flagstone hearth, ash embers, and iron kettle."""
+        w, h = ts * 2, ts
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.rect(surf, (14, 11, 10, 115), (2, 33, w - 4, 6), border_radius=2)
+        # Cracked flagstone hearth surround & mantle slab
+        pygame.draw.rect(surf, (30, 27, 26), (2, 2, w - 4, h - 5), border_radius=2)
+        pygame.draw.rect(surf, (62, 58, 54), (4, 4, w - 8, h - 9), border_radius=2)
+        for bx in (4, 18, 34, 50, 64):
+            pygame.draw.rect(surf, (74, 69, 64), (bx, 4, 12, 5))
+            pygame.draw.line(surf, (36, 33, 31), (bx, 4), (bx, 34), 1)
+        pygame.draw.line(surf, (34, 31, 30), (4, 10), (w - 5, 10), 1)
+        pygame.draw.line(surf, (34, 31, 30), (4, 31), (w - 5, 31), 1)
+        # Hairline flagstone cracks
+        pygame.draw.line(surf, (28, 25, 24), (10, 6), (14, 11), 1)
+        pygame.draw.line(surf, (28, 25, 24), (66, 7), (70, 12), 1)
+        # Recessed charred firebox
+        pygame.draw.rect(surf, (22, 19, 18), (22, 9, 36, 22), border_radius=2)
+        pygame.draw.rect(surf, (34, 30, 28), (24, 11, 32, 18))
+        # Grey ash bed and low smoldering embers
+        pygame.draw.ellipse(surf, (64, 60, 58), (26, 21, 28, 9))
+        pygame.draw.ellipse(surf, (48, 45, 44), (29, 23, 22, 6))
+        for ex, ey, er, ecol in (
+            (34, 26, 2, (168, 66, 26)),
+            (40, 25, 3, (198, 96, 34)),
+            (45, 26, 2, (164, 62, 24)),
+            (39, 25, 1, (228, 146, 56)),
+            (42, 26, 1, (218, 128, 46)),
+        ):
+            pygame.draw.circle(surf, ecol, (ex, ey), er)
+        # Iron crossbar, hook, and blackened iron kettle
+        pygame.draw.line(surf, (42, 42, 46), (23, 12), (56, 12), 2)
+        pygame.draw.line(surf, (58, 56, 62), (40, 12), (40, 16), 1)
+        pygame.draw.arc(surf, (54, 52, 58), (34, 14, 12, 8), 0.0, math.pi, 1)
+        pygame.draw.ellipse(surf, (26, 26, 30), (33, 17, 14, 11))
+        pygame.draw.ellipse(surf, (42, 42, 48), (35, 18, 10, 4))
+        pygame.draw.line(surf, (34, 34, 38), (46, 21), (50, 18), 2)
+        surf.set_at((37, 20), (82, 80, 88, 255))
+        # Stacked firewood logs on left and right hearth aprons
+        for base_x in (6, 60):
+            for lx, ly in ((base_x, 22), (base_x + 6, 22), (base_x + 3, 17)):
+                pygame.draw.rect(surf, (56, 38, 24), (lx, ly, 7, 6), border_radius=1)
+                pygame.draw.rect(surf, (96, 74, 50), (lx + 1, ly + 1, 3, 4))
+                pygame.draw.rect(surf, (30, 20, 14), (lx, ly, 7, 6), 1)
+        return surf
+
+    @staticmethod
+    def _build_sanctuary_provisions_table_surface(ts):
+        """Build procedural 80x40 pixel-art surface for the refectory provisions table and stools."""
+        w, h = ts * 2, ts
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (14, 10, 8, 105), (5, 29, w - 10, 9))
+        # Two tucked wooden stools peeking along top and bottom edges
+        for sx_s in (16, 54):
+            pygame.draw.rect(surf, (32, 22, 15), (sx_s, 3, 11, 7), border_radius=1)
+            pygame.draw.rect(surf, (62, 43, 29), (sx_s + 1, 4, 9, 5))
+            pygame.draw.rect(surf, (32, 22, 15), (sx_s, 29, 11, 8), border_radius=1)
+            pygame.draw.rect(surf, (58, 40, 27), (sx_s + 1, 30, 9, 6))
+        # Scratched aged-oak refectory table & stout legs
+        pygame.draw.rect(surf, (30, 20, 14), (5, 7, w - 10, 25), border_radius=2)
+        pygame.draw.rect(surf, (72, 50, 34), (6, 8, w - 12, 19), border_radius=1)
+        pygame.draw.rect(surf, (48, 33, 22), (6, 27, w - 12, 4))
+        for leg_x in (8, w - 13):
+            pygame.draw.rect(surf, (38, 26, 18), (leg_x, 30, 5, 6))
+        for seam_y in (14, 21):
+            pygame.draw.line(surf, (48, 33, 22), (7, seam_y), (w - 8, seam_y), 1)
+        # Wear scratches
+        pygame.draw.line(surf, (92, 68, 46), (14, 11), (22, 12), 1)
+        pygame.draw.line(surf, (92, 68, 46), (48, 24), (56, 23), 1)
+        # Clay bowls with dark broth
+        for bx, by in ((14, 15), (27, 20)):
+            pygame.draw.circle(surf, (112, 74, 54), (bx, by), 4)
+            pygame.draw.circle(surf, (46, 34, 26), (bx, by), 2)
+        # Loaf of dark crusty bread on trencher
+        pygame.draw.rect(surf, (56, 38, 24), (35, 11, 14, 9), border_radius=1)
+        pygame.draw.ellipse(surf, (94, 64, 38), (36, 12, 12, 7))
+        pygame.draw.line(surf, (124, 90, 54), (39, 13), (41, 17), 1)
+        pygame.draw.line(surf, (124, 90, 54), (43, 13), (45, 17), 1)
+        # Bundle of dried muted herbs
+        pygame.draw.line(surf, (62, 72, 50), (50, 22), (60, 18), 2)
+        pygame.draw.line(surf, (74, 84, 58), (51, 24), (61, 20), 2)
+        pygame.draw.line(surf, (120, 102, 74), (55, 19), (56, 24), 1)
+        # Earthenware water pitcher
+        pygame.draw.circle(surf, (44, 50, 60), (65, 16), 5)
+        pygame.draw.circle(surf, (64, 72, 86), (64, 15), 4)
+        pygame.draw.circle(surf, (90, 100, 114), (63, 14), 1)
+        pygame.draw.line(surf, (52, 58, 70), (69, 14), (71, 17), 1)
+        return surf
+
+    @staticmethod
+    def _build_sanctuary_scriptorium_desk_surface(ts):
+        """Build procedural 80x40 pixel-art surface for the aged-oak reading & binding desk."""
+        w, h = ts * 2, ts
+        surf = pygame.Surface((w, h), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (14, 10, 8, 110), (4, 30, w - 8, 8))
+        # Aged-oak reading desk top, apron, and legs
+        pygame.draw.rect(surf, (28, 19, 13), (4, 5, w - 8, 27), border_radius=2)
+        pygame.draw.rect(surf, (66, 46, 31), (5, 6, w - 10, 21), border_radius=1)
+        pygame.draw.rect(surf, (44, 30, 20), (5, 27, w - 10, 4))
+        for leg_x in (6, w - 11):
+            pygame.draw.rect(surf, (36, 24, 16), (leg_x, 30, 5, 7))
+        pygame.draw.line(surf, (46, 32, 22), (6, 16), (w - 7, 16), 1)
+        # Stacked leather tomes on left side
+        pygame.draw.rect(surf, (76, 40, 38), (7, 9, 10, 14), border_radius=1)
+        pygame.draw.rect(surf, (146, 134, 110), (15, 10, 2, 12))
+        pygame.draw.rect(surf, (52, 58, 70), (8, 13, 9, 11), border_radius=1)
+        # Open brass-clasped folio in center-left
+        pygame.draw.rect(surf, (44, 28, 22), (21, 9, 22, 15), border_radius=1)
+        pygame.draw.rect(surf, (168, 154, 126), (22, 10, 9, 13))
+        pygame.draw.rect(surf, (176, 162, 134), (33, 10, 9, 13))
+        pygame.draw.line(surf, (94, 82, 66), (32, 10), (32, 22), 1)
+        for ly in (12, 15, 18, 20):
+            pygame.draw.line(surf, (54, 46, 40), (24, ly), (29, ly), 1)
+            pygame.draw.line(surf, (54, 46, 40), (35, ly), (40, ly), 1)
+        for cx_b, cy_b in ((21, 9), (42, 9), (21, 23), (42, 23)):
+            surf.set_at((cx_b, cy_b), (154, 126, 70, 255))
+        # Inkwell & angled feather quill
+        pygame.draw.circle(surf, (24, 28, 42), (48, 13), 3)
+        surf.set_at((47, 12), (76, 86, 112, 255))
+        pygame.draw.line(surf, (142, 130, 112), (48, 13), (54, 7), 1)
+        pygame.draw.line(surf, (186, 178, 160), (50, 10), (55, 6), 2)
+        # Rolled parchment scrolls tied with twine on right
+        for sy_r in (11, 18):
+            pygame.draw.rect(surf, (160, 146, 118), (55, sy_r, 17, 5), border_radius=1)
+            pygame.draw.line(surf, (112, 98, 76), (55, sy_r + 2), (71, sy_r + 2), 1)
+            pygame.draw.line(surf, (88, 52, 42), (63, sy_r), (63, sy_r + 4), 1)
+        return surf
+
+    @staticmethod
+    def _build_sanctuary_floor_book_stack_surface(ts):
+        """Build procedural 40x40 pixel-art surface for leaning floor stacks of weathered tomes."""
+        surf = pygame.Surface((ts, ts), pygame.SRCALPHA)
+        pygame.draw.ellipse(surf, (14, 10, 8, 95), (4, 27, 32, 9))
+        # Loose parchment pages on floorboards
+        pygame.draw.polygon(surf, (158, 144, 118), [(12, 31), (22, 29), (24, 35), (14, 37)])
+        pygame.draw.line(surf, (76, 68, 58), (15, 32), (20, 31), 1)
+        pygame.draw.line(surf, (76, 68, 58), (15, 34), (21, 33), 1)
+        # Left tall leaning stack (4 tomes)
+        left_books = (
+            (6, 26, 15, 6, (68, 50, 34)),
+            (7, 21, 14, 6, (44, 52, 66)),
+            (6, 16, 14, 6, (76, 40, 38)),
+            (8, 11, 13, 6, (56, 62, 48)),
+        )
+        for bx, by, bw, bh, bcol in left_books:
+            pygame.draw.rect(surf, (24, 18, 14), (bx, by, bw, bh), border_radius=1)
+            pygame.draw.rect(surf, bcol, (bx + 1, by + 1, bw - 2, bh - 2))
+            pygame.draw.rect(surf, (152, 140, 116), (bx + 2, by + bh - 3, bw - 4, 2))
+        # Right staggered stack (3 tomes)
+        right_books = (
+            (21, 28, 13, 6, (74, 42, 40)),
+            (22, 23, 12, 6, (64, 48, 34)),
+            (20, 18, 13, 6, (46, 54, 68)),
+        )
+        for bx, by, bw, bh, bcol in right_books:
+            pygame.draw.rect(surf, (24, 18, 14), (bx, by, bw, bh), border_radius=1)
+            pygame.draw.rect(surf, bcol, (bx + 1, by + 1, bw - 2, bh - 2))
+            pygame.draw.rect(surf, (152, 140, 116), (bx + 2, by + bh - 3, bw - 4, 2))
+        return surf
+
+    def _generate_sanctuary_interior_prop_cache(self, display_init=False):
+        """Cache procedural pixel-art surfaces for Sanctuary Scriptorium interior FlavorProps."""
+        ts = constants.TILE_SIZE
+        builders = {
+            "scholar_cot": self._build_sanctuary_scholar_cot_surface,
+            "hearth_kettle": self._build_sanctuary_hearth_kettle_surface,
+            "provisions_table": self._build_sanctuary_provisions_table_surface,
+            "scriptorium_desk": self._build_sanctuary_scriptorium_desk_surface,
+            "floor_book_stack": self._build_sanctuary_floor_book_stack_surface,
+        }
+        for ptype, builder in builders.items():
+            cache_key = constants.SANCTUARY_FLAVOR_PROP_CACHE_KEYS[ptype]
+            if cache_key not in self.prop_cache:
+                built = builder(ts)
+                self.prop_cache[cache_key] = built.convert_alpha() if display_init else built
+
+    def _draw_sanctuary_woven_runner_tile(self, target_surf, state, x, y, sx, sy, ts):
+        """Render a worn, frayed Scriptorium woven runner overlay onto a Sanctuary wood_floor tile."""
+        if not isinstance(target_surf, pygame.Surface):
+            return
+        world = getattr(state, "world", None)
+        if world is None or not hasattr(world, "is_on_sanctuary_woven_runner"):
+            return
+        if not world.is_on_sanctuary_woven_runner(x, y):
+            return
+
+        west_edge = not world.is_on_sanctuary_woven_runner(x - 1, y)
+        east_edge = not world.is_on_sanctuary_woven_runner(x + 1, y)
+        north_edge = not world.is_on_sanctuary_woven_runner(x, y - 1)
+        south_edge = not world.is_on_sanctuary_woven_runner(x, y + 1)
+
+        pad_l = 5 if west_edge else 0
+        pad_r = 5 if east_edge else 0
+        pad_t = 5 if north_edge else 0
+        pad_b = 5 if south_edge else 0
+        rw = ts - pad_l - pad_r
+        rh = ts - pad_t - pad_b
+        if rw <= 0 or rh <= 0:
+            return
+
+        overlay = pygame.Surface((ts, ts), pygame.SRCALPHA)
+        # Weathered muted burgundy-umber woven body
+        pygame.draw.rect(overlay, (68, 38, 36, 208), (pad_l, pad_t, rw, rh))
+        # Subtle horizontal weave texture and worn threadbare bands
+        for wy in range(pad_t + 2, pad_t + rh - 1, 4):
+            alpha_line = 140 if ((x * 7 + y * 13 + wy) % 3) else 90
+            pygame.draw.line(overlay, (52, 29, 28, alpha_line), (pad_l, wy), (pad_l + rw - 1, wy), 1)
+        # Subtle worn patch allowing floorboards to peek slightly through
+        h_val = ((x * 31 + y * 17) & 0xFF)
+        if h_val % 3 == 0 and rw >= 16 and rh >= 16:
+            wx_p = pad_l + 4 + (h_val % max(1, rw - 14))
+            wy_p = pad_t + 4 + ((h_val // 3) % max(1, rh - 12))
+            pygame.draw.rect(overlay, (76, 56, 42, 72), (wx_p, wy_p, 8, 5))
+
+        # Tarnished ochre geometric side trim along outer west and east edges
+        if west_edge:
+            pygame.draw.rect(overlay, (46, 26, 24, 220), (pad_l, pad_t, 2, rh))
+            pygame.draw.rect(overlay, (108, 86, 58, 192), (pad_l + 3, pad_t, 2, rh))
+        if east_edge:
+            pygame.draw.rect(overlay, (46, 26, 24, 220), (ts - pad_r - 2, pad_t, 2, rh))
+            pygame.draw.rect(overlay, (108, 86, 58, 192), (ts - pad_r - 5, pad_t, 2, rh))
+
+        # Subtle center lozenge weave motif on interior runner column
+        if not west_edge and not east_edge:
+            cx_m, cy_m = ts // 2, ts // 2
+            pts = [(cx_m, cy_m - 7), (cx_m + 7, cy_m), (cx_m, cy_m + 7), (cx_m - 7, cy_m)]
+            pygame.draw.polygon(overlay, (96, 74, 52, 115), pts, 1)
+            pygame.draw.circle(overlay, (88, 62, 46, 110), (cx_m, cy_m), 2)
+
+        # Frayed hem & uneven linen fringe tassels on north and south runner ends
+        if north_edge:
+            pygame.draw.rect(overlay, (104, 84, 58, 195), (pad_l, pad_t, rw, 2))
+            for fx in range(pad_l + 1, pad_l + rw - 1, 3):
+                flen = 2 + ((fx + x * 5) % 3)
+                pygame.draw.line(overlay, (124, 110, 88, 180), (fx, pad_t - 1), (fx, max(0, pad_t - flen)), 1)
+        if south_edge:
+            pygame.draw.rect(overlay, (104, 84, 58, 195), (pad_l, ts - pad_b - 2, rw, 2))
+            for fx in range(pad_l + 1, pad_l + rw - 1, 3):
+                flen = 2 + ((fx + x * 7) % 3)
+                pygame.draw.line(
+                    overlay, (124, 110, 88, 180), (fx, ts - pad_b), (fx, min(ts - 1, ts - pad_b + flen - 1)), 1
+                )
+
+        target_surf.blit(overlay, (sx, sy))
+
+    def _draw_sanctuary_flavor_prop(self, obj, sx_o, sy_o, now, prop_cache, is_real_surface):
+        """Render a Sanctuary Scriptorium interior FlavorProp using its cached procedural sprite."""
+        ptype = getattr(obj, "prop_type", None)
+        cache_key = constants.SANCTUARY_FLAVOR_PROP_CACHE_KEYS.get(ptype)
+        surf = prop_cache.get(cache_key) if cache_key else None
+        if surf is None and ptype in constants.SANCTUARY_FLAVOR_PROP_SPECS:
+            self._generate_sanctuary_interior_prop_cache(display_init=False)
+            surf = self.prop_cache.get(cache_key)
+        ix, iy = int(sx_o), int(sy_o)
+        if ptype == "hearth_kettle" and is_real_surface:
+            # Subtle low-radius smoldering warm amber ember glow
+            pulse = 0.5 + 0.5 * math.sin(now * 3.1 + obj.x * 0.03)
+            glow_r = int(round(22 + pulse * 4))
+            glow_a = ((28 + int(pulse * 14)) // 4) * 4
+            glow_key = ("hearth_ember_glow", glow_r, glow_a)
+            glow_surf = self._fx_surface_cache.get(glow_key)
+            if glow_surf is None:
+                glow_surf = pygame.Surface((glow_r * 2, glow_r * 2), pygame.SRCALPHA)
+                pygame.draw.circle(glow_surf, (212, 108, 38, glow_a), (glow_r, glow_r), glow_r)
+                pygame.draw.circle(
+                    glow_surf, (236, 152, 64, min(255, int(glow_a * 1.4))), (glow_r, glow_r), max(6, glow_r // 2)
+                )
+                self._fx_surface_cache[glow_key] = glow_surf
+            self.screen.blit(glow_surf, (ix + int(obj.width // 2) - glow_r, iy + 24 - glow_r))
+        if surf is not None:
+            self.screen.blit(surf, (ix, iy))
+        else:
+            pygame.draw.rect(self.screen, (64, 48, 36), (ix + 2, iy + 2, int(obj.width) - 4, int(obj.height) - 4))
+
     def draw_warp(self, warp, offset_x, offset_y):
         """Draw the Warp Point as 'The Chronicle' gilded magical tome on a lectern."""
         wx, wy, ww, wh = warp.rect
@@ -3372,6 +3682,8 @@ class Renderer:
                     strata_list = b_pack.get("strata_floors")
                     tier_floors = strata_list[s_idx] if strata_list else b_pack["floors"]
                     target_surf.blit(tier_floors[(x * 7 + y * 13) % len(tier_floors)], (sx, sy))
+                if zone_type == "wood_floor":
+                    self._draw_sanctuary_woven_runner_tile(target_surf, state, x, y, sx, sy, ts)
 
             # 2. Autotiled floor surfaces & multi-tile sandbox footprints
             if b_pack:
@@ -3744,6 +4056,8 @@ class Renderer:
                     self.screen.blit(grave_surf, (int(sx_o), int(sy_o)))
                 else:
                     pygame.draw.rect(self.screen, (104, 102, 98), (int(sx_o) + 10, int(sy_o) + 10, 20, 24))
+            elif obj_ptype in constants.SANCTUARY_FLAVOR_PROP_SPECS:
+                self._draw_sanctuary_flavor_prop(obj, sx_o, sy_o, now, prop_cache, is_real_surface)
             elif obj.name == "Exit Ladder":
                 lx, ly, lw, lh = int(sx_o), int(sy_o), int(obj.width), int(obj.height)
                 pygame.draw.rect(self.screen, (24, 18, 14), (lx + 4, ly + 2, lw - 8, lh - 4), border_radius=4)
